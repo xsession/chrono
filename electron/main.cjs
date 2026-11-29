@@ -81,7 +81,7 @@ async function wait(url, child) {
 
 async function launch() {
   backendPort = String(14210 + Math.floor(Math.random() * 1000));
-  backend = spawn(process.execPath, ["--experimental-strip-types", path.join(root(), "server", "index.ts")], { cwd: root(), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CHRONO_PORT: backendPort, CHRONO_HOST: "127.0.0.1", CHRONO_PARENT_PIPE: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+  backend = spawn(process.execPath, ["--experimental-strip-types", path.join(root(), "server", "index.ts")], { cwd: root(), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CHRONO_PORT: backendPort, CHRONO_HOST: "127.0.0.1", CHRONO_PARENT_PIPE: "1", CHRONO_APP_PACKAGED: app.isPackaged ? "1" : "0", CHRONO_EXEC_PATH: process.execPath }, stdio: ["pipe", "pipe", "pipe"] });
   // stdin is a lifeline: closing it asks the backend to shut down (and unload
   // the local AI model). It also closes if this app crashes.
   backend.stdin.on("error", () => {});
@@ -131,6 +131,16 @@ ipcMain.handle("chrono:pick-directory", async (event) => {
     return null;
   }
 });
+
+// After an update (server/src/updater.ts): start the new version. An
+// AppImage restarts from its file, which now holds the new version; a git
+// checkout restarts with the same arguments and loads the new code.
+ipcMain.handle("chrono:relaunch", () => {
+  const options = process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined;
+  app.relaunch(options);
+  app.quit();
+});
+ipcMain.handle("chrono:quit", () => { app.quit(); });
 
 // GitKraken RE §11.2 — renderer may invoke registered sagas through the shell.
 ipcMain.handle("chrono:invoke-saga", async (_event, name, payload) => {

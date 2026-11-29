@@ -6,5 +6,9 @@ interface Window {
     invokeSaga?(name: string, payload?: unknown): Promise<{ ok: boolean; result?: unknown; error?: string }>;
     /** Subscribe to chrono:// deep links forwarded by the main process. Returns an unsubscribe fn. */
     onDeepLink?(callback: (uri: string) => void): () => void;
+    /** Restart Chrono (after an update). */
+    relaunch?(): Promise<void>;
+    /** Quit Chrono (a Windows installer or macOS disk image takes over). */
+    quit?(): Promise<void>;
   };
 }

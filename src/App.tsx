@@ -38,7 +38,7 @@ import { LineStagingDiff } from "./components/gk/LineStagingDiff";
 import { FileExplorer } from "./components/explorer/FileExplorer";
 import { DialogHost, askConfirm, askText } from "./components/DialogHost";
 import type { GraphExtraAction } from "./components/CommitGraph";
-import type { CloneOptions, CustomCommand, PullMode, PushOptions, UndoState } from "./types";
+import type { CloneOptions, CustomCommand, PullMode, PushOptions, UndoState, UpdateCheck } from "./types";
 import { RepoSettings, type SettingsTab } from "./components/settings/RepoSettings";
 import { AgentSessionDialog, CleanupDialog } from "./components/gk/HostingDialogs";
 import { notifyIfHidden } from "./notify";
@@ -46,6 +46,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { LiveOutputHost, withLiveOutput } from "./liveOutput";
 import { LfsView, lfsAutoEnabled, lfsOnOpen } from "./components/LfsView";
 import { CiView } from "./components/CiView";
+import { UpdateDialog, checkNow, checkOnStartup } from "./components/UpdateDialog";
 import { useCiBadge } from "./ciMonitor";
 import type { ExplorerFocus } from "./components/explorer/FileExplorer";
 import { askFields } from "./components/DialogHost";
@@ -135,6 +136,9 @@ export default function App() {
   const [cleanupDialogOpen, setCleanupDialogOpen] = useState(false);
   const [customCommands, setCustomCommands] = useState<CustomCommand[]>([]);
   useEffect(() => { api.customCommands().then(setCustomCommands).catch(() => undefined); }, [view]);
+  // Update check a few seconds after start (UpdateDialog.tsx).
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheck | null>(null);
+  useEffect(() => { const timer = window.setTimeout(() => void checkOnStartup(setUpdateInfo), 8000); return () => window.clearTimeout(timer); }, []);
   const lfsSeen = useRef(new Set<string>());
   useEffect(() => { if (path) void lfsOnOpen(path, lfsSeen.current, () => setRefreshKey((key) => key + 1)); }, [path]);
   const openSettings = useCallback((tab?: SettingsTab) => { setSettingsTab(tab); setView("settings"); }, []);
@@ -932,6 +936,7 @@ export default function App() {
     { id: "intelligence", title: "Open Git Intelligence", category: "Explore", keywords: ["search", "compare", "blame", "file history", "contributors"], disabled: !path, run: () => setView("insights") },
     { id: "worktrees", title: "Manage worktrees", category: "Repository", keywords: ["parallel", "checkout"], disabled: !path, run: () => setView("worktrees") },
     { id: "submodules", title: "Manage submodules", category: "Repository", disabled: !path, run: () => setView("submodules") },
+    { id: "update", title: "Check for Chrono updates", category: "Application", keywords: ["update", "upgrade", "new version", "release", "version"], run: () => void checkNow(setUpdateInfo) },
     { id: "ci", title: "CI: workflow runs, pipelines and their logs", category: "Repository", keywords: ["actions", "github actions", "pipelines", "gitlab ci", "builds", "workflow", "checks"], disabled: !path, run: () => setView("ci") },
     { id: "lfs", title: "Git LFS: tracked patterns, files, locks", category: "Repository", keywords: ["lfs", "large files", "lock", "track", "binary"], disabled: !path, run: () => setView("lfs") },
     { id: "forks", title: "Forks & upstreams (sync forks, also in submodules)", category: "Repository", disabled: !path, run: () => setView("forks") },
@@ -1299,6 +1304,7 @@ export default function App() {
       <DialogHost />
       <FolderPickerHost />
       <LiveOutputHost />
+      {updateInfo && <UpdateDialog check={updateInfo} onClose={() => setUpdateInfo(null)} />}
       {agentDialogOpen && path && (
         <AgentSessionDialog repositoryPath={path} defaultBase={summary?.branch ?? "HEAD"} onClose={() => setAgentDialogOpen(false)} onStarted={(worktree, command) => {
           setTerminalOpen(true);

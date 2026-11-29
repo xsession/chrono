@@ -249,6 +249,30 @@ nested several levels deep.
 |---|---|
 | ![Submodule mind map with node details](docs/screenshots/submodule-mind-map.jpg) | ![Submodule list with bulk actions](docs/screenshots/submodule-bulk-actions.jpg) |
 
+## Updates
+
+A few seconds after it starts, Chrono asks GitHub for its newest release
+(at most every six hours; *Check for Chrono updates* in the command palette
+asks right away). When there is a newer one, a window shows the installed
+and the new version number and what changed between them: the release notes
+of every release in between, the commits, and the changed files with their
+added and removed lines, with a link to the full diff on GitHub.
+
+**Update** does what fits how this Chrono was installed:
+
+| Installed as | What Update does |
+|---|---|
+| git checkout (`./starter-electron.sh`) | fast-forwards to the release tag (refuses with uncommitted changes or own commits), runs `npm install` if the lock file changed, rebuilds the UI, restarts |
+| AppImage | downloads the new AppImage, puts it in place of this one, restarts |
+| .deb / .rpm / .pacman | downloads the package and installs it with `pkexec` (the system asks for your password), restarts |
+| Windows installer | downloads and starts the new installer; Chrono closes |
+| Windows portable, macOS, Linux .tar.gz | downloads the new file (and opens the disk image); the last step is yours |
+| server / Docker | shows the `docker pull` or download to use |
+
+Downloads are checked against the release's `SHA256SUMS.txt`, and the
+progress shows in the live output. *Skip this version* hides that release;
+the checkbox in the window turns the check at start off.
+
 ## CI monitoring
 
 The **CI / Actions** view (sidebar, or *CI* in the command palette) watches

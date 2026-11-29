@@ -61,6 +61,9 @@ import type {
   CiRunAction,
   CiTarget,
   CiWorkflow,
+  UpdateCheck,
+  UpdateDiff,
+  UpdateResult,
   RemoteAction,
   StashFile,
   ExplorerListing,
@@ -487,6 +490,9 @@ export const api = {
     invoke<{ number: number; url: string }>("pr_create", { path, ...request }),
   ciChecks: (path: string, sha: string, token: string, remote = "origin", apiBase?: string, provider?: string) =>
     invoke<{ state: string; checks: CheckRun[] }>("ci_checks", { path, sha, token, remote, apiBase, provider }),
+  updateCheck: (force = false, prerelease = false) => invoke<UpdateCheck>("update_check", { force, prerelease }),
+  updateDiff: (from: string, to: string) => invoke<UpdateDiff>("update_diff", { from, to }),
+  updateInstall: (streamId?: string) => invoke<UpdateResult>("update_install", { streamId }),
   ciRuns: (path: string, target: CiTarget, query: { branch?: string | null; workflowId?: string | null; page?: number; limit?: number } = {}) =>
     invoke<{ runs: CiRun[]; capabilities: CiCapabilities; hasMore: boolean }>("ci_runs", { path, ...target, ...query }),
   ciLatest: (path: string, target: CiTarget, branch: string) => invoke<{ run: CiRun | null; system: string }>("ci_latest", { path, ...target, branch }),

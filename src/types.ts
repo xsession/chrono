@@ -937,3 +937,10 @@ export type CiCapabilities = { provider: HostingProvider; system: string; rerun:
 export type CiRunAction = "rerun" | "rerun_failed" | "cancel" | "rerun_job" | "play_job";
 /** Which remote, and how to reach its API (token: session token or the remembered-token marker). */
 export type CiTarget = { remote: string; token: string; apiBase?: string; provider?: string };
+
+// Updates (server/src/updater.ts)
+export type InstallKind = "git" | "appimage" | "deb" | "rpm" | "pacman" | "linux-archive" | "windows-installer" | "windows-portable" | "mac" | "server";
+export type ReleaseInfo = { tag: string; version: string; name: string; url: string; publishedAt: string; notes: string; prerelease: boolean };
+export type UpdateCheck = { current: string; latest: string | null; newer: boolean; release: ReleaseInfo | null; releases: ReleaseInfo[]; installKind: InstallKind; asset: { name: string; size: number; url: string } | null; method: string; canInstall: boolean; checkedAt: string };
+export type UpdateDiff = { base: string; head: string; url: string; totalCommits: number; commits: Array<{ sha: string; subject: string; author: string; date: string; url: string }>; files: Array<{ path: string; status: string; additions: number; deletions: number }>; additions: number; deletions: number };
+export type UpdateResult = { message: string; next: "restart" | "quit" | "none"; file?: string };

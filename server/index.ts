@@ -30,6 +30,7 @@ import * as lineStaging from "./src/lineStaging.ts";
 import * as submodules from "./src/submodules.ts";
 import * as lfs from "./src/lfs.ts";
 import * as ci from "./src/ci.ts";
+import * as updater from "./src/updater.ts";
 import { landscapeScan } from "./src/landscape.ts";
 import { landscapeRecent } from "./src/landscapeRecent.ts";
 import { waitForChange } from "./src/repoWatch.ts";
@@ -691,6 +692,11 @@ const routes: Record<string, Handler> = {
     });
   },
   ci_checks: async (body) => { const host = await resolveHost(body); return features.ciChecks(host, await hosting.resolveToken(body.token, host.host), str(body.sha, "sha")); },
+  // Updates (server/src/updater.ts).
+  update_check: (body) => updater.checkForUpdate({ force: body.force === true, prerelease: body.prerelease === true }),
+  update_diff: (body) => updater.updateDiff(str(body.from, "from"), str(body.to, "to")),
+  update_install: (body) => updater.installUpdate(validStreamId(body.streamId)),
+
   // CI monitoring for every provider (server/src/ci.ts).
   ci_runs: async (body) => {
     const host = await resolveHost(body);
