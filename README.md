@@ -223,6 +223,14 @@ nested several levels deep.
   each submodule with `$sm_path`, `$sha1` and `$toplevel` set. They run one
   nesting level at a time, several at once. Results list per submodule, with
   *Select the ones not done* to retry.
+- **Submodules stay on their branches.** `git submodule update` always
+  leaves a detached HEAD. After every clone, pull with submodules, update,
+  *Update all* or *Update to remote*, Chrono puts each submodule whose
+  commit is a branch tip back on that branch: a local branch pointing at it,
+  the tracked branch when its remote tip is that commit (fast-forwarding a
+  local branch that is only behind), or a new local branch tracking a remote
+  one. The commit and files never change; a commit that is no branch's tip
+  stays detached.
 - **Recursive clone, pull, push and update.** Cloning initializes every
   submodule, nested ones included (a checkbox in the Clone dialog turns it
   off). The Pull menu has *Include submodules (recursive)*, on by default:

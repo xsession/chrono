@@ -302,7 +302,12 @@ export async function submoduleAction(inputPath: string, action: SubmoduleAction
     const where = target ? path.join(root, target) : root;
     return checkedStdout(where, target ? ["fetch", "--all", "--prune"] : ["fetch", "--all", "--prune", "--recurse-submodules=yes"]);
   }
-  return checkedStdout(cwd, args[action]);
+  const output = await checkedStdout(cwd, args[action]);
+  if (action === "init" || action === "update" || action === "update_remote") {
+    const attached = await attachDetachedSubmodules(root, target ? [target] : []).catch(() => []);
+    if (attached.length) return `${output.replace(/\s+$/, "")}${output.trim() ? "\n" : ""}Back on their branches: ${attached.join("; ")}`;
+  }
+  return output;
 }
 
 // ---------------------------------------------------------------------------
@@ -529,13 +534,14 @@ async function attachToBranch(parentAbsolute: string, relative: string, absolute
   if (wanted) {
     const local = await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/heads/${wanted}`]);
     if (local.code === 0 && local.stdout.trim() === head) { await checkedStdout(absolute, ["switch", wanted]); return `ok:switched to ${wanted}`; }
-    // A local branch that is merely behind HEAD can be fast-forwarded to it: no commit is lost.
-    if (local.code === 0 && (await runGit(absolute, ["merge-base", "--is-ancestor", local.stdout.trim(), head])).code === 0) {
+    const remote = await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${wanted}`]);
+    // A local branch that is only behind can be fast-forwarded, but only when
+    // HEAD is that branch's tip on the remote: never onto other work.
+    if (local.code === 0 && remote.code === 0 && remote.stdout.trim() === head && (await runGit(absolute, ["merge-base", "--is-ancestor", local.stdout.trim(), head])).code === 0) {
       await checkedStdout(absolute, ["branch", "-f", wanted, head]);
       await checkedStdout(absolute, ["switch", wanted]);
-      return `ok:fast-forwarded ${wanted} and switched to it`;
+      return `ok:fast-forwarded ${wanted} to origin/${wanted} and switched to it`;
     }
-    const remote = await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${wanted}`]);
     if (local.code !== 0 && remote.code === 0 && remote.stdout.trim() === head) {
       await checkedStdout(absolute, ["switch", "-c", wanted, "--track", `origin/${wanted}`]);
       return `ok:created ${wanted} tracking origin/${wanted}`;
@@ -544,7 +550,57 @@ async function attachToBranch(parentAbsolute: string, relative: string, absolute
   const pointing = await runGit(absolute, ["for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)", "refs/heads"]);
   const candidate = pointing.stdout.split("\n").map((line) => line.trim()).filter(Boolean)[0];
   if (candidate) { await checkedStdout(absolute, ["switch", candidate]); return `ok:switched to ${candidate}`; }
+  // A remote branch whose tip is HEAD: put a local branch of the same name
+  // on it (creating it, or fast-forwarding one that is only behind).
+  const remoteTips = (await runGit(absolute, ["for-each-ref", "--points-at", "HEAD", "--format=%(refname)", "refs/remotes"])).stdout
+    .split("\n").map((line) => line.trim()).filter((ref) => ref && !ref.endsWith("/HEAD"));
+  const preferred = remoteTips.find((ref) => ref.startsWith("refs/remotes/origin/")) ?? remoteTips[0];
+  if (preferred) {
+    const short = preferred.slice("refs/remotes/".length);
+    const name = short.slice(short.indexOf("/") + 1);
+    const local = await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/heads/${name}`]);
+    if (local.code !== 0) {
+      await checkedStdout(absolute, ["switch", "-c", name, "--track", short]);
+      return `ok:created ${name} tracking ${short}`;
+    }
+    if ((await runGit(absolute, ["merge-base", "--is-ancestor", local.stdout.trim(), head])).code === 0) {
+      await checkedStdout(absolute, ["branch", "-f", name, head]);
+      await checkedStdout(absolute, ["switch", name]);
+      return `ok:fast-forwarded ${name} to ${short} and switched to it`;
+    }
+  }
   return wanted ? `HEAD ${head.slice(0, 8)} is not the tip of ${wanted}; left detached` : "no branch points at HEAD; left detached";
+}
+
+/** After `git submodule update` (which always detaches): every checked-out
+ *  submodule, within `scope` (paths, nested ones included; all when empty),
+ *  whose commit is a branch tip goes back on that branch. Nothing is checked
+ *  out or lost: only a branch that already points at the commit, or is
+ *  merely behind it, is used. Returns what was attached. */
+export async function attachDetachedSubmodules(inputPath: string, scope: string[] = []): Promise<string[]> {
+  const root = await repositoryRoot(inputPath);
+  const inScope = (file: string) => !scope.length || scope.some((target) => !target || target === "." || file === target || file.startsWith(`${target}/`));
+  const links = (await walkGitlinks(root)).filter((link) => link.head && inScope(link.path));
+  const attached: string[] = [];
+  await pool(links, 6, async (link) => {
+    const absolute = path.join(root, link.path);
+    if ((await runGit(absolute, ["symbolic-ref", "-q", "HEAD"])).code === 0) return;
+    const parentAbsolute = link.parent ? path.join(root, link.parent) : root;
+    const relative = link.parent ? link.path.slice(link.parent.length + 1) : link.path;
+    try {
+      const outcome = await attachToBranch(parentAbsolute, relative, absolute);
+      if (outcome.startsWith("ok:")) attached.push(`${link.path}: ${outcome.slice(3)}`);
+    } catch { /* leave it detached */ }
+  });
+  return attached.sort();
+}
+
+/** Adds what attachDetachedSubmodules did to a command's output. */
+export async function withAttachedSubmodules<T extends { stdout: string }>(inputPath: string, result: T, scope: string[] = []): Promise<T> {
+  const attached = await attachDetachedSubmodules(inputPath, scope).catch(() => []);
+  if (!attached.length) return result;
+  const note = `Back on their branches: ${attached.join("; ")}`;
+  return { ...result, stdout: result.stdout ? `${result.stdout.replace(/\s+$/, "")}\n${note}\n` : `${note}\n` };
 }
 
 export async function submoduleBulk(inputPath: string, action: SubmoduleBulkAction, targets: string[]): Promise<SubmoduleBulkResult[]> {
@@ -577,7 +633,11 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
             const args = ["submodule", "update", "--init", "--recursive", ...(action === "update_remote" ? ["--remote"] : []), "--", relative];
             await checkedStdout(parentAbsolute, args);
             const now = await checkedOutHead(absolute);
-            return done("ok", now ? `at ${now.slice(0, 8)}` : "updated");
+            const attached = await attachDetachedSubmodules(root, [link.path]).catch(() => []);
+            const own = attached.find((line) => line.startsWith(`${link.path}: `));
+            const branch = own ? own.slice(link.path.length + 2) : null;
+            const nested = attached.length - (own ? 1 : 0);
+            return done("ok", `${now ? `at ${now.slice(0, 8)}` : "updated"}${branch ? ` · ${branch}` : ""}${nested ? ` · ${nested} nested back on branches` : ""}`);
           }
           case "pull": {
             const branch = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);

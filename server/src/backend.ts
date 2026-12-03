@@ -4,6 +4,7 @@
 // the frontend `types.ts` already defines.
 
 import { lfsAuto } from "./lfs.ts";
+import { attachDetachedSubmodules, withAttachedSubmodules } from "./submodules.ts";
 import path from "node:path";
 import { invalidError } from "./lib/errors.ts";
 import {
@@ -354,6 +355,9 @@ export async function cloneRepository(request: CloneRequest): Promise<Repository
   if (request.singleBranch) options.push("--single-branch");
   if (request.recurseSubmodules !== false) options.push("--recurse-submodules");
   await checked(null, ["clone", ...options, "--", url, request.destination]);
+  // A recursive clone leaves every submodule detached at its recorded commit;
+  // where that commit is a branch tip (the usual case), use the branch.
+  if (request.recurseSubmodules !== false) await attachDetachedSubmodules(request.destination).catch(() => undefined);
   // A repository that uses LFS gets it set up and its LFS files downloaded,
   // even when git-lfs is not configured globally (a failure only means the
   // LFS view will offer it again; the clone itself succeeded).
@@ -411,7 +415,12 @@ export async function resetTo(inputPath: string, revision: string, mode: "soft" 
 }
 
 export async function runWorkflow(inputPath: string, request: WorkflowRequest): Promise<CommandResult> {
-  return checked(inputPath, workflowArgs(request));
+  const result = await checked(inputPath, workflowArgs(request));
+  // `submodule update` leaves submodules detached; put the ones sitting on a
+  // branch tip back on that branch.
+  if (request.operation === "submodule_update") return withAttachedSubmodules(inputPath, result);
+  if (request.operation === "submodule_init_path" || request.operation === "submodule_update_path") return withAttachedSubmodules(inputPath, result, [request.args[0] ?? ""]);
+  return result;
 }
 
 function requireArgs(request: WorkflowRequest, count: number): string[] {

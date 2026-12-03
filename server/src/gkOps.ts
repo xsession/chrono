@@ -14,7 +14,7 @@ import { AppError, invalidError } from "./lib/errors.ts";
 import { workspacesFile } from "./workspaces.ts";
 import { commitSubmodules, submodulesOf } from "./nestedCommit.ts";
 import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
-import { initializedSubmodules, submoduleBulk, unpublishedDetached } from "./submodules.ts";
+import { initializedSubmodules, submoduleBulk, unpublishedDetached, withAttachedSubmodules } from "./submodules.ts";
 
 /** Run with live output when a stream id is supplied; throws like `checked`. */
 async function streamed(root: string, args: string[], streamId: string | null | undefined): Promise<CommandResult> {
@@ -366,7 +366,9 @@ export async function pull(inputPath: string, mode: PullMode, streamId: string |
     default: throw invalidError("pull mode must be fetch, ff, ff-only or rebase");
   }
   if (!recurseSubmodules || mode === "fetch") return streamed(inputPath, args, streamId);
-  return streamedSteps(inputPath, [args, update], streamId);
+  // `submodule update` detaches every submodule it moves; those whose new
+  // commit is a branch tip go back on that branch.
+  return withAttachedSubmodules(inputPath, await streamedSteps(inputPath, [args, update], streamId));
 }
 
 /** Initializes and updates every submodule recursively (`git submodule update
@@ -374,10 +376,10 @@ export async function pull(inputPath: string, mode: PullMode, streamId: string |
 export async function updateSubmodules(inputPath: string, options: { remote?: boolean; streamId?: string | null } = {}): Promise<CommandResult> {
   const root = await repositoryRoot(inputPath);
   const progress = options.streamId ? ["--progress"] : [];
-  return streamedSteps(root, [
+  return withAttachedSubmodules(root, await streamedSteps(root, [
     ["submodule", "sync", "--recursive"],
     ["submodule", "update", "--init", "--recursive", ...(options.remote ? ["--remote"] : []), ...progress],
-  ], options.streamId);
+  ], options.streamId));
 }
 
 export interface PushOptions {
