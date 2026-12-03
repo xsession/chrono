@@ -25,10 +25,11 @@ type Props = {
 };
 
 const NODE_W = 188;
-const NODE_H = 28;
-const ROW = 38;
+const NODE_H = 42;
+const ROW = 52;
 const COL = 236;
 const ROOT_W = 210;
+const ROOT_H = 56;
 const ROOT_GAP = 150;
 
 type Placed = { node: SubmoduleNode; x: number; y: number; side: 1 | -1; parentX: number; parentY: number; collapsed: boolean; hiddenChildren: number };
@@ -226,8 +227,8 @@ export function SubmoduleMindMap({ tree, rootName, selected, picked, passes, fil
             {layout.placed.map((item) => (
               <path key={`e:${item.node.path}`} d={edge(item)} className={`mm-edge mm-tone-${submoduleStatus(item.node).tone}${filtering && !passes(item.node) ? " is-context" : ""}`} />
             ))}
-            <g className="mm-root" transform={`translate(${-ROOT_W / 2} ${-NODE_H})`}>
-              <rect width={ROOT_W} height={NODE_H * 2} rx={14} />
+            <g className="mm-root" transform={`translate(${-ROOT_W / 2} ${-ROOT_H / 2})`}>
+              <rect width={ROOT_W} height={ROOT_H} rx={14} />
               <text x={ROOT_W / 2} y={rootDirty ? 20 : 25} textAnchor="middle" className="mm-root-name">{truncate(rootName, 24)}</text>
               <text x={ROOT_W / 2} y={rootDirty ? 35 : 42} textAnchor="middle" className="mm-root-sub">{tree.totals.all} submodules · {tree.maxDepth} level{tree.maxDepth === 1 ? "" : "s"}</text>
               {rootDirty > 0 && <text x={ROOT_W / 2} y={49} textAnchor="middle" className="mm-root-warn">{rootDirty} branch{rootDirty === 1 ? "" : "es"} need attention</text>}
@@ -254,11 +255,14 @@ export function SubmoduleMindMap({ tree, rootName, selected, picked, passes, fil
                   >
                     <title>{`${node.path}\n${status.title}${node.branch ? `\nbranch ${node.branch}` : `\n${node.commit.slice(0, 10)}`}${node.tracking ? `\ntracks origin/${node.tracking.branch}${node.tracking.behind ? ` — ${node.tracking.behind} commits behind` : ""}` : ""}${node.url ? `\n${node.url}` : ""}${forks?.get(node.path)?.kind === "fork" ? `\nfork of ${forks.get(node.path)!.upstream?.url}${forks.get(node.path)!.behind ? ` — ${forks.get(node.path)!.behind} commits behind upstream` : ""}` : ""}`}</title>
                     <rect width={NODE_W} height={NODE_H} rx={7} />
-                    <circle cx={13} cy={NODE_H / 2} r={4.5} className="mm-dot" />
-                    <text x={24} y={NODE_H / 2 + 4} className="mm-name">{forks?.get(node.path)?.kind === "fork" ? "⑂ " : ""}{truncate(node.name, status.tone === "ok" ? 22 : 15)}</text>
+                    <circle cx={13} cy={16} r={4.5} className="mm-dot" />
+                    <text x={24} y={20} className="mm-name">{forks?.get(node.path)?.kind === "fork" ? "⑂ " : ""}{truncate(node.name, status.tone === "ok" ? 22 : 15)}</text>
                     {status.tone !== "ok"
-                      ? <text x={NODE_W - 8} y={NODE_H / 2 + 4} textAnchor="end" className="mm-state">{truncate(status.label.split(" · ")[0], 12)}</text>
-                      : (node.tracking?.behind ?? 0) > 0 && <text x={NODE_W - 8} y={NODE_H / 2 + 4} textAnchor="end" className="mm-behind">⇣{node.tracking!.behind}</text>}
+                      ? <text x={NODE_W - 8} y={20} textAnchor="end" className="mm-state">{truncate(status.label.split(" · ")[0], 12)}</text>
+                      : (node.tracking?.behind ?? 0) > 0 && <text x={NODE_W - 8} y={20} textAnchor="end" className="mm-behind">⇣{node.tracking!.behind}</text>}
+                    <text x={24} y={34} className={`mm-branch${node.state === "uninitialized" ? " is-off" : node.branch ? "" : " is-detached"}`}>
+                      {node.state === "uninitialized" ? "not checked out" : node.branch ? `⎇ ${truncate(node.branch, 24)}` : `detached @ ${node.commit.slice(0, 7)}`}
+                    </text>
                     {isPicked && <rect className="mm-pick" x={-3} y={-3} width={NODE_W + 6} height={NODE_H + 6} rx={9} />}
                   </g>
                   {node.children > 0 && (

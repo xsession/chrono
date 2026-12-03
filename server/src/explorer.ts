@@ -406,6 +406,97 @@ export async function diffWithPrevious(inputPath: string, fileInput: string): Pr
 }
 
 // ---------------------------------------------------------------------------
+// Whole file with both sides, for the full-file view with changes marked:
+// "working" is HEAD against the working tree, "previous" the last commit
+// that touched the file against its parent. The client lines them up.
+// ---------------------------------------------------------------------------
+
+const VIEW_MAX_BYTES = 2 * 1024 * 1024;
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+export interface FileSides {
+  path: string;
+  /** Text before (HEAD, or the commit's parent); null when the file did not exist. */
+  before: string | null;
+  /** Text after (working tree, or the commit); null when the file is gone. */
+  after: string | null;
+  binary: boolean;
+  /** One side was larger than the view's limit and is cut short. */
+  truncated: boolean;
+  /** "previous" mode: the commits compared. */
+  from?: string;
+  to?: string;
+  subject?: string;
+}
+
+type Side = { text: string | null; binary: boolean; truncated: boolean };
+const NO_FILE: Side = { text: null, binary: false, truncated: false };
+
+function asSide(bytes: Buffer): Side {
+  const binary = bytes.subarray(0, 8000).includes(0);
+  const truncated = bytes.length > VIEW_MAX_BYTES;
+  return { text: binary ? "" : bytes.subarray(0, VIEW_MAX_BYTES).toString("utf8"), binary, truncated };
+}
+
+async function sideAt(root: string, revision: string, rel: string): Promise<Side> {
+  if (revision === EMPTY_TREE) return NO_FILE;
+  const shown = await new Promise<{ code: number; stdout: Buffer }>((resolve) => {
+    execFile("git", ["-C", root, "show", `${revision}:${rel}`], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+      resolve({ code: error ? 1 : 0, stdout: stdout as Buffer });
+    });
+  });
+  return shown.code === 0 ? asSide(shown.stdout) : NO_FILE;
+}
+
+async function workingSide(root: string, rel: string): Promise<Side> {
+  const absolute = path.join(root, rel);
+  let real: string;
+  try { real = await fs.realpath(absolute); } catch { return NO_FILE; }
+  const realRoot = await fs.realpath(root);
+  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) throw invalidError(`${rel} points outside the repository`);
+  const stat = await fs.stat(real);
+  if (!stat.isFile()) throw invalidError(`${rel} is not a file`);
+  const handle = await fs.open(real, "r");
+  try {
+    const length = Math.min(stat.size, VIEW_MAX_BYTES + 1);
+    const buffer = Buffer.alloc(length);
+    await handle.read(buffer, 0, length, 0);
+    return asSide(buffer);
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function fileSides(inputPath: string, fileInput: string, mode: "working" | "previous"): Promise<FileSides> {
+  const root = await repositoryRoot(inputPath);
+  const rel = cleanRelative(fileInput);
+  if (!rel) throw invalidError("choose a file");
+  let before: Side;
+  let after: Side;
+  let extra: Pick<FileSides, "from" | "to" | "subject"> = {};
+  if (mode === "previous") {
+    if (!(await hasHead(root))) throw invalidError("the repository has no commits yet");
+    const commits = parseCommits(await checkedStdout(root, ["log", "-2", "--date=iso-strict", `--pretty=format:${COMMIT_FORMAT}`, "--", literalPathspec(rel)]));
+    if (commits.length === 0) throw invalidError(`${rel} has no committed history`);
+    const to = commits[0].id;
+    const from = commits[0].parents[0] ?? EMPTY_TREE;
+    [before, after] = await Promise.all([sideAt(root, from, rel), sideAt(root, to, rel)]);
+    extra = { from, to, subject: commits[0].subject };
+  } else {
+    [before, after] = await Promise.all([(await hasHead(root)) ? sideAt(root, "HEAD", rel) : NO_FILE, workingSide(root, rel)]);
+  }
+  if (before.text === null && after.text === null) throw invalidError(`${rel} does not exist here`);
+  return {
+    path: rel,
+    before: before.text,
+    after: after.text,
+    binary: before.binary || after.binary,
+    truncated: before.truncated || after.truncated,
+    ...extra,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Patch from working-copy changes (TortoiseGit "Create Patch…" on a selection)
 // ---------------------------------------------------------------------------
 

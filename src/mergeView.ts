@@ -177,3 +177,26 @@ export function hunkSpans(lines: Array<{ kind: "add" | "del" | "ctx"; text: stri
   }
   return spans;
 }
+
+/** One line of a whole-file view: unchanged, added or removed, with its line
+ *  number on each side it exists on. */
+export type FileRow = { kind: "ctx" | "add" | "del"; text: string; old?: number; new?: number };
+
+/** Both sides lined up: unchanged lines once, and in each changed block the
+ *  removed lines first, then the added ones (so they pair up for
+ *  character-level marks). */
+export function fileRows(before: string | null, after: string | null): FileRow[] {
+  const a = splitLines(before);
+  const b = splitLines(after);
+  const rows: FileRow[] = [];
+  let dels: FileRow[] = [];
+  let adds: FileRow[] = [];
+  const flush = () => { rows.push(...dels, ...adds); dels = []; adds = []; };
+  for (const op of diffLines(a, b)) {
+    if (op.kind === "equal") { flush(); rows.push({ kind: "ctx", text: b[op.b], old: op.a + 1, new: op.b + 1 }); }
+    else if (op.kind === "delete") dels.push({ kind: "del", text: a[op.a], old: op.a + 1 });
+    else adds.push({ kind: "add", text: b[op.b], new: op.b + 1 });
+  }
+  flush();
+  return rows;
+}

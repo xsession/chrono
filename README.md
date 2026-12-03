@@ -205,7 +205,9 @@ nested several levels deep.
 - **List or mind map.** The list shows every submodule with its status,
   checked-out commit, tracking branch and remote. The mind map puts the
   superproject in the middle and balances top-level submodules left and right
-  by size; edges and nodes are coloured by state. Branches can be collapsed,
+  by size; edges and nodes are coloured by state. Each node shows the branch
+  its submodule is on, or "detached @ commit" (in orange) when it is on no
+  branch, or "not checked out". Branches can be collapsed,
   and a badge shows how many nested submodules need attention. Big trees start
   folded below level 1. Click a node for its details: status, checkout,
   tracking branch, nesting and remote.
@@ -539,7 +541,9 @@ The **Explorer (TortoiseGit)** view (Ctrl+4) is a Windows-Explorer-style browser
 - **Top level:** Open, Open containing folder, Git terminal here, Git Sync…, Git Commit -> "branch"…, Git Diff / Add / Resolve (when relevant), Copy path, New folder/file, Properties.
 - **TortoiseGit ▸:** Pull, Fetch, Push · Diff, Diff with previous version, Diff later / Diff two files · Show log, Show Reflog, Browse References, Revision graph, Repo-browser, Check for modifications, Blame · Resolve (mine/theirs), Revert…, Clean up… · Switch/Checkout, Merge, Create Branch, Create Tag, Export · Rebase, Stash Save/Pop/List, Bisect · Add…, Add to ignore list (by name or extension, local or root .gitignore), Delete and add to ignore list, Delete (keep local), Rename (git mv), Delete, Revert to revision · Index flags (assume-unchanged, skip-worktree) · LFS (lock, unlock, track, locks, pull) · Submodule Update · Create Patch, Apply Patch · Settings, About.
 
-Keyboard: F5 refresh, F2 rename, Del delete, Backspace up a folder, Ctrl+A select all, Shift+F10 opens the menu. "Open" and "Open containing folder" run on the server host, so they only work when Chrono listens on localhost.
+**Opening a file** (double-click, Enter, or *Open*) shows the whole file with its uncommitted changes marked: added and changed lines are highlighted, the changed characters inside a changed line are marked, and removed lines stay in place (they can be hidden). *Changes only* folds the unchanged stretches; the arrows (or F7 / Shift+F7) jump between changes. *Diff* and *Diff with previous version* open the same view on the changes, with *Full file* one click away. *Open with default app* (in the menu and in the view) opens the file in its own application.
+
+Keyboard: F5 refresh, F2 rename, Del delete, Backspace up a folder, Ctrl+A select all, Shift+F10 opens the menu. "Open with default app" and "Open containing folder" run on the server host, so they only work when Chrono listens on localhost.
 
 ![Explorer with the TortoiseGit submenu open on a folder](docs/screenshots/explorer.jpg)
 

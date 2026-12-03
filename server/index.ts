@@ -123,7 +123,7 @@ const READ_ROUTES = new Set([
   "repository_operation_state", "undo_state", "last_commit_message", "commit_offset", "diff_commit_files",
   "submodule_tree", "ci_runs", "ci_latest", "ci_jobs", "ci_log", "ci_workflows", "lfs_status", "lfs_check", "lfs_locks", "repository_trust", "file_diff_side", "stash_files", "commit_signatures", "search_advanced",
   "fork_point", "predict_conflicts", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
-  "explorer_list", "explorer_properties", "explorer_diff_files", "explorer_diff_previous",
+  "explorer_list", "explorer_properties", "explorer_diff_files", "explorer_diff_previous", "explorer_file_sides",
   "landscape_recent", "fork_tree",
 ]);
 
@@ -545,6 +545,7 @@ const routes: Record<string, Handler> = {
   explorer_properties: (body) => explorer.properties(bodyPath(body), typeof body.file === "string" ? body.file : ""),
   explorer_diff_files: (body) => explorer.diffTwoFiles(bodyPath(body), str(body.left, "left"), str(body.right, "right")),
   explorer_diff_previous: (body) => explorer.diffWithPrevious(bodyPath(body), str(body.file, "file")),
+  explorer_file_sides: (body) => explorer.fileSides(bodyPath(body), str(body.file, "file"), body.mode === "previous" ? "previous" : "working"),
   explorer_patch: (body) => explorer.workingPatch(bodyPath(body), strArray(body.files, "files")),
   explorer_open: (body) => {
     if (!isLoopbackHost()) throw new AppError("unsupported", "opening files on the server host is only allowed when Chrono listens on localhost");

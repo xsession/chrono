@@ -291,9 +291,9 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
   const openEntry = (entry: ExplorerEntry) => {
     if (entry.type === "dir") { navigate(entry.path); return; }
     if (entry.type === "submodule") { pushToast("Submodule: use the context menu to update or open it.", "info"); return; }
-    if (["modified", "staged", "added", "deleted", "renamed"].includes(entry.status)) setDialog({ kind: "diff", file: entry.path, mode: "working" });
-    else if (entry.status === "conflicted") onNavigate("conflicts");
-    else void api.explorerOpen(repositoryPath, entry.path, "open").catch(() => setDialog({ kind: "properties", file: entry.path }));
+    // The whole file, its changes marked; conflicts go to the Conflict Center.
+    if (entry.status === "conflicted") onNavigate("conflicts");
+    else setDialog({ kind: "file", file: entry.path, mode: "working", layout: "full" });
   };
 
   // ---------------------------------------------------------------- menu
@@ -427,7 +427,10 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
 
     return [
       ...(single?.type === "dir" && !background ? [{ id: "open", label: "Open", bold: true, icon: "folderOpen", onSelect: () => navigate(single.path) } as MenuItem] : []),
-      ...(isFile ? [{ id: "open", label: "Open", bold: true, icon: "external" as const, onSelect: () => openEntry(single!) }] as MenuItem[] : []),
+      ...(isFile ? [
+        { id: "open", label: "Open", bold: true, icon: "file" as const, hint: "The whole file, with its changes marked", onSelect: () => openEntry(single!) },
+        { id: "open-app", label: "Open with default app", icon: "external" as const, disabled: single!.status === "deleted", onSelect: async () => { try { await api.explorerOpen(repositoryPath, single!.path, "open"); } catch (reason) { pushToast(String(reason).replace(/^Error: /, ""), "error"); } } },
+      ] as MenuItem[] : []),
       { id: "open-folder", label: "Open containing folder", icon: "folderOpen", onSelect: async () => { try { await api.explorerOpen(repositoryPath, singlePath, "reveal"); } catch (reason) { pushToast(String(reason), "error"); } } },
       { id: "terminal", label: "Open Git terminal here", icon: "terminal", onSelect: () => onOpenTerminal(single?.type === "dir" ? single.path : background ? dir : parentOf(singlePath)) },
       { kind: "separator", id: "t0" },

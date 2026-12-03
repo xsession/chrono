@@ -826,6 +826,9 @@ button.sm-twisty:hover { background: var(--gk-bg-3); color: #fff; }
 .mm-root-warn { fill: var(--gk-orange); font-size: 10.5px; }
 .sm-outdated { margin-left: 6px; font-size: 11px; color: var(--gk-orange); }
 .mm-behind { fill: var(--gk-grey); font-size: 10.5px; }
+.mm-branch { fill: var(--gk-grey); font-size: 10.5px; font-family: var(--gk-mono, ui-monospace, monospace); }
+.mm-branch.is-detached { fill: var(--gk-orange, #f5a623); }
+.mm-branch.is-off { font-style: italic; }
 .mm-legend { display: inline-flex; align-items: center; gap: 4px 6px; font-size: 11px; color: var(--gk-grey); flex-wrap: wrap; }
 .mm-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); margin-left: 4px; }
 .mm-legend i.is-off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--tone); }
@@ -1118,3 +1121,18 @@ html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid
 .sm-remove-confirm p { margin: 0 0 8px; }
 .sm-remove-confirm ul { margin: 0; padding-left: 18px; }
 .sm-remove-confirm .sm-remove-risk { color: var(--gk-red); font-weight: 600; margin-top: 4px; }
+
+/* Explorer file view: whole file with its changes marked */
+.fv-view { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.fv-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fv-seg { display: inline-flex; border: 1px solid var(--gk-line); border-radius: 7px; overflow: hidden; }
+.fv-seg button { border: 0; background: transparent; color: inherit; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.fv-seg button + button { border-left: 1px solid var(--gk-line); }
+.fv-seg button.is-active { background: color-mix(in srgb, var(--gk-blue) 22%, transparent); color: var(--gk-blue); font-weight: 600; }
+.fv-nav { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--gk-grey); }
+.fv-counts b { color: #8dbb7a; } .fv-counts i { color: #d78b8b; font-style: normal; }
+.fv-body { flex: 1; min-height: 240px; max-height: 68vh; overflow: auto; outline: none; border: 1px solid var(--gk-line); }
+.fv-body:focus-visible { outline: 2px solid var(--ux-focus); outline-offset: -2px; }
+.fv-body .ux-diff-line { content-visibility: auto; contain-intrinsic-size: auto 18px; }
+.fv-body .ux-diff-line.is-current { box-shadow: inset 3px 0 0 var(--gk-blue); }
+.fv-gap { padding: 2px 12px; color: var(--gk-grey); font-size: 11.5px; background: color-mix(in srgb, var(--gk-blue) 7%, transparent); border-block: 1px dashed var(--gk-line); }

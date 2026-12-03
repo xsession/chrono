@@ -6,6 +6,7 @@ import { DiffHunks } from "../DiffHunks";
 import { CommitDiffView } from "../CommitDiffView";
 import { Icon } from "../Icon";
 import { pushToast } from "../../toastBus";
+import { FileView, type FileViewLayout, type FileViewMode } from "./FileView";
 import { plural } from "../../plural";
 
 export type ExplorerDialog =
@@ -16,6 +17,8 @@ export type ExplorerDialog =
   | { kind: "cleanup"; files: string[] }
   | { kind: "properties"; file: string }
   | { kind: "diff"; file: string; mode: "working" | "previous" }
+  /** The whole file with its changes marked (or only the changes). */
+  | { kind: "file"; file: string; mode: FileViewMode; layout?: FileViewLayout }
   | { kind: "diff-files"; left: string; right: string }
   | { kind: "log"; file: string }
   | { kind: "blame"; file: string }
@@ -260,6 +263,16 @@ function DiffDialog({ repositoryPath, onClose, title, load }: Props & { title: s
   );
 }
 
+function FileViewDialog({ repositoryPath, onClose, file, mode, layout }: Props & { file: string; mode: FileViewMode; layout?: FileViewLayout }) {
+  const [subtitle, setSubtitle] = useState("");
+  return (
+    <Shell title={mode === "previous" ? `Last change — ${file}` : file} icon="file" wide onClose={onClose}>
+      {subtitle && <div className="tg-diff-meta"><span>{subtitle}</span></div>}
+      <FileView repositoryPath={repositoryPath} file={file} mode={mode} layout={layout} onSubtitle={setSubtitle} />
+    </Shell>
+  );
+}
+
 function LogDialog({ repositoryPath, file, onClose, run, busy }: Props & { file: string }) {
   const [commits, setCommits] = useState<CommitRecord[] | null>(null);
   const [all, setAll] = useState(false);
@@ -434,11 +447,9 @@ export function ExplorerDialogView(props: Props) {
     case "cleanup": return <CleanupDialog {...props} files={dialog.files} />;
     case "properties": return <PropertiesDialog {...props} file={dialog.file} />;
     case "diff":
-      return <DiffDialog {...props} title={dialog.mode === "working" ? `Diff — ${dialog.file} (HEAD ↔ working tree)` : `Diff with previous version — ${dialog.file}`} load={async () => {
-        if (dialog.mode === "working") { const diff = await api.workingTreeDiff(repositoryPath, dialog.file); return { ...diff, subtitle: `status: ${diff.status || "modified"}` }; }
-        const diff = await api.explorerDiffPrevious(repositoryPath, dialog.file);
-        return { ...diff, subtitle: `${diff.from.slice(0, 8)} → ${diff.to.slice(0, 8)} · ${diff.subject}` };
-      }} />;
+      return <FileViewDialog {...props} file={dialog.file} mode={dialog.mode} layout="changes" />;
+    case "file":
+      return <FileViewDialog {...props} file={dialog.file} mode={dialog.mode} layout={dialog.layout} />;
     case "diff-files":
       return <DiffDialog {...props} title={`Diff — ${dialog.left} ↔ ${dialog.right}`} load={async () => api.explorerDiffFiles(repositoryPath, dialog.left, dialog.right)} />;
     case "log": return <LogDialog {...props} file={dialog.file} />;

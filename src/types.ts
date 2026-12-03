@@ -821,6 +821,18 @@ export type SubmoduleTree = {
   totals: { all: number; dirty: number; drift: number; uninitialized: number; conflict: number; detached: number; outdated: number };
   superprojects: Array<{ path: string; name: string }>;
 };
+/** Both sides of one file for the explorer's full-file view (explorer.ts). */
+export type FileSides = {
+  path: string;
+  before: string | null;
+  after: string | null;
+  binary: boolean;
+  truncated: boolean;
+  from?: string;
+  to?: string;
+  subject?: string;
+};
+
 export type SubmoduleRemovalCheck = {
   path: string;
   initialized: boolean;
