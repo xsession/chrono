@@ -498,6 +498,37 @@ async function resolveTargets(root: string, targets: string[]) {
 
 const firstLine = (text: string) => text.trim().split("\n").filter(Boolean).pop() ?? "";
 
+/** Why a push was refused, in words that point at the way out. Matches git's
+ *  own messages only: an echoed command line (which names
+ *  --recurse-submodules) must never trigger a hint. */
+export function pushFailureHint(message: string): string | null {
+  if (/\[rejected\][^\n]*\((non-fast-forward|fetch first)\)|tip of your current branch is behind|remote contains work that you do not/i.test(message)) {
+    return "the remote branch has commits this branch does not have: Pull first, then Push (or Force push if you mean to replace them)";
+  }
+  if (/\[rejected\][^\n]*\(stale info\)/i.test(message)) {
+    return "the remote branch moved since your last fetch, so the safe force push stopped: Fetch, check what changed, then push again";
+  }
+  if (/\b403\b|permission to .* denied|write access .* not granted/i.test(message)) {
+    return "you cannot push to this remote; push to a fork of your own (Forks & upstreams) or leave this submodule's commits unpushed";
+  }
+  if (/submodule paths contain changes that can\s*not be found on any remote|can\s*not be found on any remote/i.test(message)) {
+    return "push those submodules' commits to a branch first (put a detached submodule on a branch: Submodules → Attach to branch)";
+  }
+  return null;
+}
+
+/** git's own reason for a failed push (not the trailing "hint:" lines), with
+ *  the way out when there is one. */
+function pushError(stderr: string): string {
+  const lines = stderr.split("\n").map((line) => line.trim()).filter(Boolean);
+  const reason = lines.find((line) => /\[rejected\]|\[remote rejected\]/.test(line))
+    ?? lines.find((line) => /^(fatal|error):/.test(line))
+    ?? lines.filter((line) => !/^hint:/.test(line)).pop()
+    ?? lines.pop() ?? "push failed";
+  const hint = pushFailureHint(stderr);
+  return hint ? `${reason} — ${hint}` : reason;
+}
+
 /** `.gitmodules` of one repository, keyed by submodule path. */
 type ModulesFile = Map<string, { name: string; branch: string | null; url: string | null }>;
 
@@ -572,6 +603,15 @@ async function attachToBranch(parentAbsolute: string, relative: string, absolute
   return wanted ? `HEAD ${head.slice(0, 8)} is not the tip of ${wanted}; left detached` : "no branch points at HEAD; left detached";
 }
 
+/** A submodule is on a branch, or is put on the one whose tip it sits on.
+ *  Returns "" when it already was, a note ("switched to main · ") when it was
+ *  put on one, or null when it stays detached. */
+async function onBranch(parentAbsolute: string, relative: string, absolute: string): Promise<string | null> {
+  if ((await runGit(absolute, ["symbolic-ref", "-q", "HEAD"])).code === 0) return "";
+  const outcome = await attachToBranch(parentAbsolute, relative, absolute).catch(() => "");
+  return outcome.startsWith("ok:") ? `${outcome.slice(3)} · ` : null;
+}
+
 /** After `git submodule update` (which always detaches): every checked-out
  *  submodule, within `scope` (paths, nested ones included; all when empty),
  *  whose commit is a branch tip goes back on that branch. Nothing is checked
@@ -640,28 +680,34 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
             return done("ok", `${now ? `at ${now.slice(0, 8)}` : "updated"}${branch ? ` · ${branch}` : ""}${nested ? ` · ${nested} nested back on branches` : ""}`);
           }
           case "pull": {
-            const branch = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);
-            if (branch.code !== 0) return done("skipped", "detached HEAD — attach to a branch first");
+            const attachNote = await onBranch(parentAbsolute, relative, absolute);
+            if (attachNote === null) return done("skipped", "detached HEAD on a commit that is no branch's tip — attach to a branch first");
             const output = await runGit(absolute, ["pull", "--ff-only"]);
-            return output.code === 0 ? done("ok", firstLine(output.stdout) || "pulled") : done("failed", firstLine(output.stderr));
+            return output.code === 0 ? done("ok", `${attachNote}${firstLine(output.stdout) || "pulled"}`) : done("failed", firstLine(output.stderr));
           }
           case "push": {
+            const attachNote = await onBranch(parentAbsolute, relative, absolute);
+            // Only commits that are on no remote need pushing; a submodule
+            // whose commit is already on one is left alone (no push, so no
+            // 403 from upstream repositories you cannot write to).
+            const unpushed = Number((await runGit(absolute, ["rev-list", "--count", "HEAD", "--not", "--remotes"])).stdout.trim()) || 0;
+            if (!unpushed) return done("skipped", `${attachNote ?? ""}nothing to push${attachNote === null ? " (detached at a commit already on the remote)" : ""}`);
+            if (attachNote === null) return done("skipped", `detached HEAD with ${unpushed} commit${unpushed === 1 ? "" : "s"} on no remote, on no branch's tip — put it on a branch (Attach to branch, or create one there)`);
             const branch = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);
-            if (branch.code !== 0) return done("skipped", "detached HEAD — attach to a branch first");
             const name = branch.stdout.trim();
             const upstream = await runGit(absolute, ["rev-parse", "--abbrev-ref", "@{upstream}"]);
             if (upstream.code === 0) {
               const ahead = Number((await runGit(absolute, ["rev-list", "--count", "@{upstream}..HEAD"])).stdout.trim()) || 0;
-              if (!ahead) return done("skipped", `nothing to push on ${name}`);
+              if (!ahead) return done("skipped", `${attachNote}nothing to push on ${name}`);
               // Nested submodules were pushed first (deepest first); only check them.
               const output = await runGit(absolute, ["push", "--recurse-submodules=check"]);
-              return output.code === 0 ? done("ok", `pushed ${ahead} commit${ahead === 1 ? "" : "s"} to ${upstream.stdout.trim()}`) : done("failed", firstLine(output.stderr));
+              return output.code === 0 ? done("ok", `${attachNote}pushed ${ahead} commit${ahead === 1 ? "" : "s"} to ${upstream.stdout.trim()}`) : done("failed", pushError(output.stderr));
             }
             const remotes = (await runGit(absolute, ["remote"])).stdout.split("\n").map((line) => line.trim()).filter(Boolean);
             const remote = remotes.includes("origin") ? "origin" : remotes[0];
             if (!remote) return done("skipped", "no remote");
             const output = await runGit(absolute, ["push", "--recurse-submodules=check", "--set-upstream", remote, `refs/heads/${name}:refs/heads/${name}`]);
-            return output.code === 0 ? done("ok", `pushed ${name} to ${remote} and set upstream`) : done("failed", firstLine(output.stderr));
+            return output.code === 0 ? done("ok", `${attachNote}pushed ${name} to ${remote} and set upstream`) : done("failed", pushError(output.stderr));
           }
           case "attach": {
             const outcome = await attachToBranch(parentAbsolute, relative, absolute);
@@ -752,4 +798,183 @@ export async function submoduleManifest(inputPath: string): Promise<SubmoduleMan
       state: node.state,
     })),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Push with submodules, guided: before pushing, find the submodules the push
+// would fail on and offer fixes, instead of only reporting git's refusal.
+// ---------------------------------------------------------------------------
+
+export type SubmodulePushFix = "rebase" | "merge" | "reset" | "force" | "branch" | "stage-pointer" | "commit-pointer";
+
+export interface SubmodulePushIssue {
+  path: string;
+  /** diverged: the remote branch has commits this one lacks (push would be
+   *  rejected); detached: unpushed commits on no branch; pointer: the parent
+   *  records a commit of this submodule that is on no remote and no longer on
+   *  its branch. */
+  kind: "diverged" | "detached" | "pointer";
+  branch: string | null;
+  upstream: string | null;
+  /** Commits only here / only on the remote branch. */
+  ahead: number;
+  behind: number;
+  /** Of `ahead`, commits whose changes the remote branch already has. */
+  redundant: number;
+  /** The parent points at a commit of this submodule that no remote has. */
+  neededByParent: boolean;
+  /** Where the parent records it: in a commit (a new parent commit is needed
+   *  once fixed) or only staged. */
+  parentRecords: "commit" | "index" | null;
+  /** The fixes that apply, best first. */
+  fixes: SubmodulePushFix[];
+  summary: string;
+}
+
+const countOf = async (dir: string, args: string[]) => Number((await runGit(dir, ["rev-list", "--count", ...args])).stdout.trim()) || 0;
+const onNoRemote = async (dir: string, sha: string | null) => Boolean(sha) && (await runGit(dir, ["cat-file", "-e", `${sha}^{commit}`])).code === 0 && (await countOf(dir, [sha!, "--not", "--remotes"])) > 0;
+
+async function upstreamOf(dir: string, branch: string): Promise<{ remote: string; ref: string } | null> {
+  const upstream = await runGit(dir, ["rev-parse", "--abbrev-ref", `${branch}@{upstream}`]);
+  if (upstream.code === 0 && upstream.stdout.trim()) {
+    const ref = upstream.stdout.trim();
+    return { remote: ref.slice(0, ref.indexOf("/")), ref };
+  }
+  const remotes = (await runGit(dir, ["remote"])).stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  const remote = remotes.includes("origin") ? "origin" : remotes[0];
+  if (!remote) return null;
+  const ref = `${remote}/${branch}`;
+  return (await runGit(dir, ["rev-parse", "-q", "--verify", `refs/remotes/${ref}`])).code === 0 ? { remote, ref } : null;
+}
+
+export async function submodulePushCheck(inputPath: string, options: { fetch?: boolean } = {}): Promise<{ issues: SubmodulePushIssue[] }> {
+  const root = await repositoryRoot(inputPath);
+  await attachDetachedSubmodules(root).catch(() => []);
+  const links = (await walkGitlinks(root)).filter((link) => link.head && link.stage === 0);
+  const issues: SubmodulePushIssue[] = [];
+  await pool(links, 6, async (link) => {
+    const absolute = path.join(root, link.path);
+    const parentAbsolute = link.parent ? path.join(root, link.parent) : root;
+    const relative = link.parent ? link.path.slice(link.parent.length + 1) : link.path;
+    const headPointer = (await runGit(parentAbsolute, ["rev-parse", "-q", "--verify", `HEAD:${relative}`])).stdout.trim() || null;
+    const [indexOrphan, headOrphan] = await Promise.all([onNoRemote(absolute, link.recorded), onNoRemote(absolute, headPointer)]);
+    const parentRecords = headOrphan ? "commit" : indexOrphan ? "index" : null;
+    const neededByParent = Boolean(parentRecords);
+    const unpushed = await countOf(absolute, ["HEAD", "--not", "--remotes"]);
+    const branchRef = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);
+    const branch = branchRef.code === 0 ? branchRef.stdout.trim() : null;
+    const base = { path: link.path, branch, upstream: null as string | null, ahead: 0, behind: 0, redundant: 0, neededByParent, parentRecords: parentRecords as SubmodulePushIssue["parentRecords"] };
+    if (unpushed && !branch) {
+      issues.push({ ...base, kind: "detached", ahead: unpushed, fixes: ["branch"], summary: `${unpushed} commit${unpushed === 1 ? "" : "s"} on no branch and no remote` });
+      return;
+    }
+    if (unpushed && branch) {
+      let upstream = await upstreamOf(absolute, branch);
+      if (upstream && options.fetch !== false) {
+        await runGit(absolute, ["fetch", "--quiet", upstream.remote]);
+        upstream = await upstreamOf(absolute, branch);
+      }
+      if (upstream) {
+        const counts = /^(\d+)\s+(\d+)/.exec((await runGit(absolute, ["rev-list", "--left-right", "--count", `${upstream.ref}...HEAD`])).stdout.trim());
+        const behind = counts ? Number(counts[1]) : 0;
+        const ahead = counts ? Number(counts[2]) : 0;
+        if (behind > 0) {
+          const cherry = (await runGit(absolute, ["cherry", upstream.ref, "HEAD"])).stdout.split("\n").filter((line) => line.startsWith("-")).length;
+          const redundant = Math.min(cherry, ahead);
+          const fixes: SubmodulePushFix[] = redundant === ahead ? ["rebase", "reset", "merge", "force"] : ["rebase", "merge", "force", "reset"];
+          issues.push({ ...base, kind: "diverged", upstream: upstream.ref, ahead, behind, redundant, fixes,
+            summary: `${upstream.ref} has ${behind} commit${behind === 1 ? "" : "s"} this ${branch} lacks; ${redundant === ahead ? `its ${ahead} own commit${ahead === 1 ? " is" : "s are"} already on ${upstream.ref} with the same changes` : `${ahead} commit${ahead === 1 ? " is" : "s are"} only here${redundant ? ` (${redundant} already on ${upstream.ref} with the same changes)` : ""}`}` });
+          return;
+        }
+      }
+    }
+    // The parent points at a commit that is neither pushed nor where this
+    // submodule is now (for example after a rebase): record the current one.
+    if (parentRecords) {
+      const pointer = parentRecords === "commit" ? headPointer! : link.recorded;
+      const head = (await runGit(absolute, ["rev-parse", "HEAD"])).stdout.trim();
+      if (pointer !== head) issues.push({ ...base, kind: "pointer", fixes: [parentRecords === "commit" ? "commit-pointer" : "stage-pointer"],
+        summary: `the parent ${parentRecords === "commit" ? "commit" : "index"} points at ${pointer.slice(0, 8)}, which is on no remote; this submodule is now at ${head.slice(0, 8)}` });
+    }
+  });
+  return { issues: issues.sort((a, b) => a.path.localeCompare(b.path)) };
+}
+
+export async function submodulePushFix(inputPath: string, target: string, fix: SubmodulePushFix, options: { branch?: string } = {}): Promise<string> {
+  const root = await repositoryRoot(inputPath);
+  const { link, cwd: parentAbsolute, relative } = await locateSubmodule(root, target);
+  if (!link.head) throw new AppError("invalid", `${target} is not checked out`);
+  const absolute = path.join(root, target);
+  const branchRef = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  const branch = branchRef.code === 0 ? branchRef.stdout.trim() : null;
+  // Work against the remote branch as it is now.
+  const known = branch ? await upstreamOf(absolute, branch) : null;
+  if (known && ["rebase", "merge", "reset", "force"].includes(fix)) await runGit(absolute, ["fetch", "--quiet", known.remote]);
+  const upstream = branch ? await upstreamOf(absolute, branch) : null;
+  const before = (await runGit(absolute, ["rev-parse", "HEAD"])).stdout.trim();
+  const run = async (args: string[], onFail?: () => Promise<unknown>) => {
+    const out = await runGit(absolute, args);
+    if (out.code !== 0) {
+      if (onFail) await onFail().catch(() => undefined);
+      throw new AppError("command", `${target}: ${pushErrorLine(`${out.stdout}\n${out.stderr}`)}`);
+    }
+    return out;
+  };
+  const needBranch = () => { if (!branch || !upstream) throw new AppError("invalid", `${target} has no branch with a remote branch to work against`); };
+  let done = "";
+  switch (fix) {
+    case "rebase":
+      needBranch();
+      await run(["rebase", "--autostash", upstream!.ref], () => runGit(absolute, ["rebase", "--abort"]));
+      done = `rebased ${branch} onto ${upstream!.ref}`;
+      break;
+    case "merge":
+      needBranch();
+      await run(["merge", "--no-edit", upstream!.ref], () => runGit(absolute, ["merge", "--abort"]));
+      done = `merged ${upstream!.ref} into ${branch}`;
+      break;
+    case "reset":
+      needBranch();
+      await run(["reset", "--keep", upstream!.ref]);
+      done = `${branch} now matches ${upstream!.ref} (your ${branch}-only commits were dropped; they stay in the reflog)`;
+      break;
+    case "force":
+      needBranch();
+      await run(["push", "--recurse-submodules=check", `--force-with-lease=refs/heads/${branch}:${(await runGit(absolute, ["rev-parse", upstream!.ref])).stdout.trim()}`, upstream!.remote, `refs/heads/${branch}:refs/heads/${branch}`]);
+      return `${target}: force-pushed ${branch} to ${upstream!.remote}`;
+    case "branch": {
+      const name = (options.branch ?? "").trim();
+      if (!name || (await runGit(absolute, ["check-ref-format", "--branch", name])).code !== 0) throw new AppError("invalid", "enter a valid branch name");
+      await run(["switch", "-c", name]);
+      return `${target}: created ${name} here; it is pushed with the rest`;
+    }
+    case "stage-pointer":
+    case "commit-pointer":
+      break;
+    default:
+      throw new AppError("invalid", `unknown fix ${fix}`);
+  }
+  // Record where the submodule is now in its parent, when the parent pointed
+  // at the old (unpushed) commit.
+  const after = (await runGit(absolute, ["rev-parse", "HEAD"])).stdout.trim();
+  const notes = done ? [`${target}: ${done}`] : [];
+  const headPointer = (await runGit(parentAbsolute, ["rev-parse", "-q", "--verify", `HEAD:${relative}`])).stdout.trim();
+  const staged = (await gitlinksOf(parentAbsolute)).find((entry) => entry.path === relative)?.sha ?? "";
+  const stale = (sha: string) => sha && sha !== after && (sha === before || fix === "stage-pointer" || fix === "commit-pointer");
+  if (stale(staged) || fix === "stage-pointer" || fix === "commit-pointer") {
+    await checkedStdout(parentAbsolute, ["add", "--", relative]);
+    notes.push(`staged ${after.slice(0, 8)} for ${relative} in ${link.parent ?? "the parent"}`);
+  }
+  if (fix === "commit-pointer" && headPointer !== after) {
+    await checkedStdout(parentAbsolute, ["commit", "-q", "-m", `Update submodule ${relative}`, "--", relative]);
+    notes.push(`committed the new pointer in ${link.parent ?? "the parent"}`);
+  }
+  return notes.join("; ") || `${target}: nothing to change`;
+}
+
+function pushErrorLine(stderr: string): string {
+  const lines = stderr.split("\n").map((line) => line.trim()).filter(Boolean);
+  const conflict = lines.find((line) => /^CONFLICT/.test(line));
+  if (conflict) return `${conflict} — stopped and undone; resolve it in the submodule yourself, or choose another fix`;
+  return lines.find((line) => /\[rejected\]|^(fatal|error):/.test(line)) ?? lines.filter((line) => !/^hint:/.test(line)).pop() ?? "failed";
 }

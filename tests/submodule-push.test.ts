@@ -69,5 +69,78 @@ eq(git(path.join(temp, "top.git"), "rev-parse", "v-test"), git(top, "rev-parse",
 await tagAction(top, "delete_remote", "v-test", "origin");
 eq(execFileSync("git", ["-C", path.join(temp, "top.git"), "tag", "-l", "v-test"], { encoding: "utf8" }).trim(), "", "nor remote deletions");
 
+// A rejected push (the remote branch is ahead) says to pull first, and never
+// gets the submodule hint just because the command line names
+// --recurse-submodules.
+const { pushFailureHint } = await import("../server/src/gkOps.ts");
+const reported = "git push --set-upstream --recurse-submodules=check --progress origin refs/heads/master:refs/heads/master: To https://github.com/x/y.git ! [rejected] master -> master (non-fast-forward) error: failed to push some refs to 'https://github.com/x/y.git' hint: Updates were rejected because the tip of your current branch is behind hint: its remote counterpart.";
+eq(/Pull first/.test(pushFailureHint(reported) ?? "") && !/Attach to branch/.test(pushFailureHint(reported) ?? ""), true, "the reported rejection gets the pull hint, not the submodule one");
+eq(pushFailureHint("git push --recurse-submodules=check origin main: fatal: unable to access remote"), null, "the command line alone triggers no hint");
+eq(/Attach to branch/.test(pushFailureHint("The following submodule paths contain changes that can not be found on any remote: lib/x") ?? ""), true, "submodule commits on no remote keep their hint");
+
+const behind = path.join(temp, "top-behind");
+execFileSync("git", ["clone", "-q", "--recurse-submodules", "-b", git(top, "branch", "--show-current"), path.join(temp, "top.git"), behind], { env: process.env, stdio: "pipe" });
+fs.writeFileSync(path.join(top, "ahead.txt"), "remote moves on"); git(top, "add", "ahead.txt"); git(top, "commit", "-qm", "remote moves on");
+await push(top, {});
+fs.writeFileSync(path.join(behind, "local.txt"), "local work"); git(behind, "add", "local.txt"); git(behind, "commit", "-qm", "local work");
+for (const recurseSubmodules of [false, true]) {
+  const failure = await push(behind, { recurseSubmodules }).then(() => null, (error: Error) => error.message);
+  eq(Boolean(failure && /Pull first/.test(failure) && !/Attach to branch/.test(failure)), true, `a push behind the remote says to pull first (${recurseSubmodules ? "with" : "without"} submodules)`);
+}
+
+// Push with submodules: a submodule detached on its branch tip (as
+// `git submodule update` leaves it) is put on the branch and pushed with it.
+{
+  const { pull } = await import("../server/src/gkOps.ts");
+  await pull(behind, "ff-only", null, false).catch(() => undefined);
+  git(behind, "reset", "-q", "--hard", `origin/${git(behind, "branch", "--show-current")}`);
+  const sub = path.join(behind, "externals/mid");
+  git(sub, "switch", "-q", "main");
+  fs.writeFileSync(path.join(sub, "more.txt"), "more"); git(sub, "add", "more.txt"); git(sub, "commit", "-qm", "more mid work");
+  git(sub, "checkout", "-q", "--detach");
+  git(behind, "add", "externals/mid"); git(behind, "commit", "-qm", "bump mid from a detached checkout");
+  await push(behind, { recurseSubmodules: true });
+  eq(git(sub, "symbolic-ref", "--short", "HEAD"), "main", "the detached submodule is put on main before the push");
+  eq(git(path.join(temp, "mid.git"), "rev-parse", "main"), git(sub, "rev-parse", "HEAD"), "and its commit is pushed instead of blocking the parent");
+}
+
+// Submodules with nothing new are never pushed (no 403 from upstream
+// repositories you cannot write to), even without an upstream branch.
+{
+  const sub = path.join(behind, "externals/mid");
+  git(sub, "branch", "--unset-upstream");
+  git(sub, "config", "remote.origin.pushurl", path.join(temp, "no-such-remote.git"));
+  fs.writeFileSync(path.join(behind, "p1.txt"), "parent only"); git(behind, "add", "p1.txt"); git(behind, "commit", "-qm", "parent only");
+  const result = await push(behind, { recurseSubmodules: true });
+  eq(git(path.join(temp, "top.git"), "rev-parse", git(behind, "branch", "--show-current")), git(behind, "rev-parse", "HEAD"), "a submodule whose commit is already on its remote is not pushed (its remote is not writable here)");
+  eq(/Not pushed/.test(result.stdout), false, "and nothing is reported as not pushed");
+  git(sub, "config", "--unset", "remote.origin.pushurl");
+  git(sub, "branch", "-q", "--set-upstream-to", "origin/main");
+}
+
+// A submodule that cannot be pushed does not block the parent when the parent
+// does not point at its new commit; the failure is reported with git's reason.
+{
+  const sub = path.join(behind, "externals/mid");
+  const other = path.join(temp, "mid-other");
+  execFileSync("git", ["clone", "-q", path.join(temp, "mid.git"), other], { env: process.env, stdio: "pipe" });
+  fs.writeFileSync(path.join(other, "o.txt"), "someone else"); git(other, "add", "o.txt"); git(other, "commit", "-qm", "someone else"); git(other, "push", "-q", "origin", "main");
+  fs.writeFileSync(path.join(sub, "mine.txt"), "mine"); git(sub, "add", "mine.txt"); git(sub, "commit", "-qm", "my unpushed work");
+  fs.writeFileSync(path.join(behind, "p2.txt"), "parent again"); git(behind, "add", "p2.txt"); git(behind, "commit", "-qm", "parent again");
+  const result = await push(behind, { recurseSubmodules: true });
+  eq(git(path.join(temp, "top.git"), "rev-parse", git(behind, "branch", "--show-current")), git(behind, "rev-parse", "HEAD"), "the parent is pushed although a submodule push was rejected");
+  eq(/Not pushed: externals\/mid \(! \[rejected\].*Pull first/.test(result.stdout), true, `the rejected submodule is reported with git's reason and the way out (${result.stdout.trim().split("\n").pop()})`);
+}
+
+// When the parent needs a submodule commit whose push was rejected, the
+// error names that submodule and the way out (not "attach to a branch").
+{
+  const sub = path.join(behind, "externals/mid");
+  git(behind, "add", "externals/mid"); git(behind, "commit", "-qm", "point at my unpushed mid work");
+  const failure = await push(behind, { recurseSubmodules: true }).then(() => null, (error: Error) => error.message);
+  eq(Boolean(failure && /The parent was not pushed: it points at commits of externals\/mid/.test(failure) && /Pull in the submodule/.test(failure) && !/Attach to branch/.test(failure)), true, `a parent blocked by a rejected submodule names it (${(failure ?? "").slice(0, 160)}…)`);
+  git(sub, "pull", "-q", "--rebase", "origin", "main");
+}
+
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(`submodule push: ${checks} checks passed`);

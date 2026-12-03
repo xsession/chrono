@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { AppError, invalidError } from "./lib/errors.ts";
-import { checked, checkedStdout, repositoryRoot, runGit, type CommandResult } from "./lib/git.ts";
+import { checked, checkedStdout, gitErrorText, repositoryRoot, runGit, type CommandResult } from "./lib/git.ts";
 import { gitProcessEnv } from "./lib/gitCredentials.ts";
 import { finishStream, runGitStreaming } from "./lib/streams.ts";
 
@@ -293,7 +293,7 @@ async function streamed(root: string, args: string[], streamId: string | null | 
   if (!streamId) return checked(root, args);
   const out = await runGitStreaming(root, args, streamId);
   finishStream(streamId, out.code);
-  if (out.code !== 0) throw new AppError("command", `git ${args.join(" ")}: ${out.stderr.replace(/\s+/g, " ").trim() || `exit code ${out.code}`}`);
+  if (out.code !== 0) throw new AppError("command", `git ${args.join(" ")}: ${gitErrorText(out.stderr) || `exit code ${out.code}`}`);
   return { stdout: out.stdout, stderr: out.stderr, exitCode: 0 };
 }
 

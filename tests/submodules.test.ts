@@ -86,7 +86,13 @@ eq(git(path.join(root, "lib/a"), "symbolic-ref", "--short", "HEAD").trim(), "mai
 eq(git(path.join(root, "lib/c"), "symbolic-ref", "--short", "HEAD").trim(), "main", "init leaves lib/c on main, since its pin is main's tip");
 git(path.join(root, "lib/a"), "checkout", "-q", "--detach");
 git(path.join(root, "lib/c"), "checkout", "-q", "--detach");
-eq((await submoduleBulk(root, "pull", ["lib/a"]))[0].status, "skipped", "pull skips a detached submodule");
+// Pull (and push) put a detached submodule sitting on a branch tip on that
+// branch first; one on a commit that is no branch's tip is skipped.
+bulk = await submoduleBulk(root, "pull", ["lib/a"]);
+eq([bulk[0].status, git(path.join(root, "lib/a"), "symbolic-ref", "--short", "HEAD").trim()], ["ok", "main"], `pull puts a detached submodule on its branch first (${bulk[0].message})`);
+git(path.join(root, "lib/a"), "checkout", "-q", "--detach", "HEAD~1");
+eq((await submoduleBulk(root, "pull", ["lib/a"]))[0].status, "skipped", "pull skips a submodule detached on a commit that is no branch's tip");
+git(path.join(root, "lib/a"), "checkout", "-q", "--detach", "main");
 bulk = await submoduleBulk(root, "attach", ["lib/a", "lib/c"]);
 eq(bulk[0].status, "ok", `attach puts lib/a on main (${bulk[0].message})`);
 eq(git(path.join(root, "lib/a"), "symbolic-ref", "--short", "HEAD").trim(), "main", "lib/a is on main");

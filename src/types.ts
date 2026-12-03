@@ -833,6 +833,23 @@ export type FileSides = {
   subject?: string;
 };
 
+export type SubmodulePushFix = "rebase" | "merge" | "reset" | "force" | "branch" | "stage-pointer" | "commit-pointer";
+
+/** A submodule that Push with submodules would fail on (submodules.ts). */
+export type SubmodulePushIssue = {
+  path: string;
+  kind: "diverged" | "detached" | "pointer";
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  redundant: number;
+  neededByParent: boolean;
+  parentRecords: "commit" | "index" | null;
+  fixes: SubmodulePushFix[];
+  summary: string;
+};
+
 export type SubmoduleRemovalCheck = {
   path: string;
   initialized: boolean;

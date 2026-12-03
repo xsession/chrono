@@ -290,8 +290,37 @@ export async function checked(
 // failed. git's stderr is empty on several platforms (notably Windows when
 // the workdir is missing), which used to surface as "git <args>: " — a
 // fallback keeps the message useful either way.
+/** The part of git's stderr worth showing: errors, warnings and rejections,
+ *  each labelled with the submodule it came from; progress chatter
+ *  ("Fetching submodule …", object counts, ref updates) is dropped. A fetch
+ *  of 30 submodules with one bad URL then reads as that one error. */
+export function gitErrorText(stderr: string): string {
+  const lines = stderr.replace(/\r/g, "\n").split("\n");
+  const kept: string[] = [];
+  let context = "";
+  let labelled = "";
+  let failedList: string[] | null = null;
+  const NOISE = /^(From |To |Cloning into|Already up to date|Submodule path '.*': checked out|POST git-|Fetching objects|(remote: )?(Enumerating|Counting|Compressing|Total|Finding sources|Receiving|Resolving|Unpacking|Writing|Delta compression|Checking connectivity|Updating files)\b)/i;
+  const REF = /^\s*[*+\-=t ]?\s*(\[(new branch|new tag|new ref|deleted|up to date|tag update)\]|[0-9a-f]{4,}\.{2,3}[0-9a-f]{4,})\s+\S.*->/;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const fetching = /^Fetching submodule (.+)$/.exec(line);
+    if (fetching) { context = fetching[1]; failedList = null; continue; }
+    if (/^Errors during submodule fetch:?$/i.test(line)) { failedList = []; kept.push("Errors during submodule fetch:"); continue; }
+    if (failedList && /^\s/.test(raw)) { kept[kept.length - 1] += ` ${line}`; continue; }
+    failedList = null;
+    if (NOISE.test(line) || REF.test(raw)) continue;
+    if (context && labelled !== context && /^(fatal|error|warning|remote|!)/i.test(line)) { kept.push(`[${context}]`); labelled = context; }
+    kept.push(line);
+  }
+  let text = kept.join(" ").replace(/\s+/g, " ").trim();
+  if (/repository not found|repository '[^']*' not found/i.test(text)) text += " — check that URL (a typo in .gitmodules or the remote, or no access to it)";
+  return text || lines.map((line) => line.trim()).filter(Boolean).slice(-3).join(" ");
+}
+
 function gitFailure(workdir: string | null, args: string[], stderr: string, code: number): AppError {
-  const detail = stderr.replace(/\s+/g, " ").trim();
+  const detail = gitErrorText(stderr);
   const where = workdir ? ` in ${workdir}` : "";
   return new AppError(
     "command",

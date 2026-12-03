@@ -497,6 +497,8 @@ const routes: Record<string, Handler> = {
   },
   submodule_removal_check: (body) => submodules.submoduleRemovalCheck(bodyPath(body), str(body.target, "target")),
   submodule_remove: (body) => submodules.removeSubmodule(bodyPath(body), str(body.target, "target"), body.force === true),
+  submodule_push_check: (body) => submodules.submodulePushCheck(bodyPath(body), { fetch: body.fetch !== false }),
+  submodule_push_fix: (body) => submodules.submodulePushFix(bodyPath(body), str(body.target, "target"), str(body.fix, "fix") as submodules.SubmodulePushFix, { branch: typeof body.branch === "string" ? body.branch : undefined }),
   submodule_bulk: (body) => submodules.submoduleBulk(bodyPath(body), str(body.action, "action") as submodules.SubmoduleBulkAction, strArray(body.targets, "targets")),
   submodule_foreach: (body) => submodules.submoduleForeach(bodyPath(body), str(body.command, "command"), strArray(body.targets, "targets")),
   submodule_manifest: (body) => submodules.submoduleManifest(bodyPath(body)),

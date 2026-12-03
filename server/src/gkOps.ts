@@ -14,14 +14,14 @@ import { AppError, invalidError } from "./lib/errors.ts";
 import { workspacesFile } from "./workspaces.ts";
 import { commitSubmodules, submodulesOf } from "./nestedCommit.ts";
 import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
-import { initializedSubmodules, submoduleBulk, unpublishedDetached, withAttachedSubmodules } from "./submodules.ts";
+import { attachDetachedSubmodules, initializedSubmodules, pushFailureHint, submoduleBulk, unpublishedDetached, withAttachedSubmodules } from "./submodules.ts";
 
 /** Run with live output when a stream id is supplied; throws like `checked`. */
 async function streamed(root: string, args: string[], streamId: string | null | undefined): Promise<CommandResult> {
   if (!streamId) return checked(root, args);
   const out = await runGitStreaming(root, args, streamId);
   finishStream(streamId, out.code);
-  if (out.code !== 0) throw new AppError("command", `git ${args.join(" ")}: ${out.stderr.replace(/\s+/g, " ").trim() || `exit code ${out.code}`}`);
+  if (out.code !== 0) throw new AppError("command", `git ${args.join(" ")}: ${gitErrorText(out.stderr) || `exit code ${out.code}`}`);
   return { stdout: out.stdout, stderr: out.stderr, exitCode: 0 };
 }
 import {
@@ -31,6 +31,7 @@ import {
   hasHead,
   repositoryRoot,
   runGit,
+  gitErrorText,
   type CommandResult, HISTORY_ALL_REFS } from "./lib/git.ts";
 
 // ---------------------------------------------------------------------------
@@ -260,7 +261,7 @@ async function withGitOutput(
       const out = await runGitStreaming(root, args, streamId);
       if (out.code !== 0) {
         exitCode = out.code;
-        throw new AppError("command", `git ${args.join(" ")}: ${out.stderr.replace(/\s+/g, " ").trim() || `exit code ${out.code}`}`);
+        throw new AppError("command", `git ${args.join(" ")}: ${gitErrorText(out.stderr) || `exit code ${out.code}`}`);
       }
       stdout += out.stdout;
       stderr += out.stderr;
@@ -442,9 +443,17 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   if (recurse) args.push("--recurse-submodules=check"); // otherwise the user's own setting (no or check) applies
   if (options.streamId) args.push("--progress");
   args.push(remote, `refs/heads/${branch}:refs/heads/${hasUpstream && !options.remote ? upstream.stdout.trim().slice(remote.length + 1) : branch}`);
-  if (!recurse) return streamed(root, args, options.streamId);
+  if (!recurse) return pushWithHints(root, args, options.streamId);
   const log = (text: string) => { if (options.streamId) appendStream(options.streamId, `${text}\n`); };
+  let failed: Array<{ path: string; message: string }> = [];
   try {
+    // Detached submodules sitting on a branch tip go on that branch first, so
+    // they are pushed with it instead of skipped (or blocking the push).
+    const attached = await attachDetachedSubmodules(root).catch(() => [] as string[]);
+    if (attached.length) {
+      log(`Put ${attached.length} detached submodule(s) on their branch`);
+      for (const line of attached) log(`  ${line}`);
+    }
     const stranded = await unpublishedDetached(root);
     if (stranded.length) throw new AppError("command", `${stranded.join(", ")} ${stranded.length === 1 ? "has" : "have"} a detached commit that is on no remote; the parent would point at a commit nobody can fetch. Put ${stranded.length === 1 ? "it" : "them"} on a branch (Submodules → Attach to branch, or create a branch there), then push again. Nothing was pushed.`);
     const paths = await initializedSubmodules(root);
@@ -452,19 +461,44 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
       log(`Pushing ${paths.length} submodule(s), nested ones first`);
       const results = await submoduleBulk(root, "push", paths);
       for (const result of results) log(`  ${result.path}: ${result.status === "ok" ? "" : `${result.status}, `}${result.message}`);
-      const failed = results.filter((result) => result.status === "failed");
-      if (failed.length) throw new AppError("command", `pushing submodules failed: ${failed.map((result) => `${result.path}: ${result.message}`).join("; ")}`);
+      failed = results.filter((result) => result.status === "failed");
     }
   } catch (error) {
     if (options.streamId) { log(String((error as Error).message ?? error)); finishStream(options.streamId, 1); }
     throw error;
   }
+  // A submodule that could not be pushed does not stop the parent by itself:
+  // --recurse-submodules=check refuses only if the parent points at a commit
+  // no remote has. Either way the failures are reported.
+  const notPushed = failed.length ? `Not pushed: ${failed.map((result) => `${result.path} (${result.message})`).join("; ")}` : "";
+  if (notPushed) log(notPushed);
   try {
-    return await streamed(root, args, options.streamId);
+    const result = await pushWithHints(root, args, options.streamId);
+    return notPushed ? { ...result, stdout: `${result.stdout.replace(/\s+$/, "")}${result.stdout.trim() ? "\n" : ""}${notPushed}\n` } : result;
   } catch (error) {
     const message = String((error as Error).message);
-    // Name the way out when a submodule commit is on no remote (detached work).
-    if (/not be found on any remote|recurse-submodules/i.test(message)) throw new AppError("command", `${message} — push those submodules' commits to a branch first (put a detached submodule on a branch: Submodules → Attach to branch)`);
+    // git refused the parent because it points at submodule commits on no
+    // remote: when those submodules are the ones whose push just failed, say
+    // so instead of the generic "attach to a branch" hint.
+    const blocked = /can\s*not be found on any remote/i.test(message) ? failed.filter((result) => message.includes(result.path)) : [];
+    if (blocked.length) {
+      const names = blocked.map((result) => result.path).join(", ");
+      throw new AppError("command", `The parent was not pushed: it points at commits of ${names} that are on no remote, because ${blocked.length === 1 ? "that submodule's" : "their"} push failed — ${blocked.map((result) => `${result.path}: ${result.message}`).join("; ")}. Fix ${blocked.length === 1 ? "it" : "them"} first (for a rejected push: Pull in the submodule, then Push again).`);
+    }
+    if (notPushed) throw new AppError("command", `${message}. ${notPushed}`);
+    throw error;
+  }
+}
+
+export { pushFailureHint } from "./submodules.ts";
+
+async function pushWithHints(root: string, args: string[], streamId: string | null | undefined): Promise<CommandResult> {
+  try {
+    return await streamed(root, args, streamId);
+  } catch (error) {
+    const message = String((error as Error).message);
+    const hint = pushFailureHint(message);
+    if (hint) throw new AppError("command", `${message} — ${hint}`);
     throw error;
   }
 }

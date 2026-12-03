@@ -225,7 +225,9 @@ nested several levels deep.
   *Select the ones not done* to retry.
 - **Submodules stay on their branches.** `git submodule update` always
   leaves a detached HEAD. After every clone, pull with submodules, update,
-  *Update all* or *Update to remote*, Chrono puts each submodule whose
+  *Update all* or *Update to remote*, and before pushing or pulling
+  submodules (*Push with submodules*, and each submodule's or all
+  submodules' Push and Pull), Chrono puts each submodule whose
   commit is a branch tip back on that branch: a local branch pointing at it,
   the tracked branch when its remote tip is that commit (fast-forwarding a
   local branch that is only behind), or a new local branch tracking a remote
@@ -250,6 +252,18 @@ nested several levels deep.
   right-click menu can also *Initialize & update* all submodules, or move
   them to their remote branch tips; that menu pulls or pushes every
   submodule, and each row's menu pulls or pushes one.
+- **Push with submodules checks first.** Before anything is pushed, Chrono
+  looks for submodules the push would fail on: a branch behind its remote
+  (it says how many commits each side has, and whether your commits are
+  already on the remote with the same changes), unpushed work on no branch,
+  or a project pointer at a commit no longer on any branch. A dialog explains
+  each one, says whether it blocks the project's push, and offers fixes:
+  *Rebase onto remote*, *Use remote*, *Merge remote*, *Force push mine*
+  (with lease), *Create branch…*, or stage / commit the current pointer.
+  Rebases and merges stop and undo themselves on a conflict. After each fix
+  it checks again; *Push* is ready once nothing is left (*Push anyway* is
+  always there). Submodules with nothing new are never pushed, so
+  read-only upstream repositories are not touched.
 - **Remove a submodule** from the SUBMODULES section's or the submodule
   map's right-click menu (*Remove from repository…*). It unregisters the
   submodule, removes its folder, its `.gitmodules` entry (the file itself

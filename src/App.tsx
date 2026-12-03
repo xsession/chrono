@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { abandonRepositoryReads, api, getApiConnection, isAbandoned, saveApiConnection } from "./api";
 import { Capacitor } from "@capacitor/core";
-import type { BranchRecord, CommitRecord, FileChange, ForkStatus, RepositoryOperationAction, RepositoryOperationState, RepositorySummary, Workspace } from "./types";
+import type { SubmodulePushIssue, BranchRecord, CommitRecord, FileChange, ForkStatus, RepositoryOperationAction, RepositoryOperationState, RepositorySummary, Workspace } from "./types";
 import { HISTORY_PAGE_SIZE, addHistoryPage, summarizeHistoryWindow, type HistorySegment } from "./historyWindow";
 import { RepositorySidebar, type RepositoryView } from "./components/RepositorySidebar";
 import { CommitGraph } from "./components/CommitGraph";
@@ -37,6 +37,7 @@ import { SubmoduleMap } from "./components/gk/SubmoduleMap";
 import { LineStagingDiff } from "./components/gk/LineStagingDiff";
 import { FileExplorer } from "./components/explorer/FileExplorer";
 import { DialogHost, askConfirm, askText } from "./components/DialogHost";
+import { PushCheckDialog } from "./components/gk/PushCheckDialog";
 import type { GraphExtraAction } from "./components/CommitGraph";
 import type { CloneOptions, CustomCommand, PullMode, PushOptions, UndoState, UpdateCheck } from "./types";
 import { RepoSettings, type SettingsTab } from "./components/settings/RepoSettings";
@@ -595,9 +596,17 @@ export default function App() {
     void runRepositoryAction(label, () => withLiveOutput(label, (streamId) => api.pull(path, mode, streamId, recurseSubmodules)));
   }, [path, runRepositoryAction, recurseSubmodules]);
 
-  const runPush = useCallback(async (options: PushOptions) => {
+  /** Push with submodules first checks the submodules; problems open a
+   *  dialog that explains them and offers fixes before anything is pushed. */
+  const [pushCheck, setPushCheck] = useState<{ issues: SubmodulePushIssue[]; options: PushOptions } | null>(null);
+  const runPush = useCallback(async (options: PushOptions, checked = false) => {
     if (options.force && !(await askConfirm("Force push", `Force push ${summary?.branch ?? "HEAD"} with --force-with-lease? Remote commits not present locally will be overwritten.`, { confirm: "Force push", danger: true }))) return;
     const withSubs = options.recurseSubmodules ?? recurseSubmodules;
+    if (withSubs && !checked && path) {
+      setMessage("Checking submodules before pushing…");
+      const found = await api.submodulePushCheck(path).then((result) => result.issues).catch(() => []);
+      if (found.length) { setMessage(`${found.length} submodule(s) need attention before pushing`); setPushCheck({ issues: found, options }); return; }
+    }
     const label = `${options.force ? "Force push" : "Push"}${withSubs ? " with submodules" : ""}`;
     await runRepositoryAction(label, () => withLiveOutput(label, (streamId) => api.push(path, { ...options, recurseSubmodules: withSubs, streamId })));
   }, [path, runRepositoryAction, summary?.branch, recurseSubmodules]);
@@ -1301,6 +1310,14 @@ export default function App() {
       <GitLogModal open={gitLogOpen} onClose={() => setGitLogOpen(false)} />
       <KeyBindingsModal open={keybindingsOpen} onClose={() => setKeybindingsOpen(false)} onZoom={(direction) => zoom(direction)} />
       <ToastHost />
+      {pushCheck && path && (
+        <PushCheckDialog
+          repositoryPath={path}
+          issues={pushCheck.issues}
+          onCancel={() => { setPushCheck(null); setMessage("Push cancelled"); void refresh(path); }}
+          onPush={() => { const options = pushCheck.options; setPushCheck(null); void runPush(options, true); }}
+        />
+      )}
       <DialogHost />
       <FolderPickerHost />
       <LiveOutputHost />
