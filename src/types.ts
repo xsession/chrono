@@ -887,6 +887,17 @@ export type LandscapeScan = {
 };
 
 /** Recent changes per file, for the landscape heatmap (server/src/landscapeRecent.ts). */
+/** Sizes of every mapped file through history, for the landscape's time
+ *  slider (server/src/landscapeHistory.ts). */
+export type LandscapeHistory = {
+  root: string;
+  head: string;
+  snapshots: Array<{ t: number; sha: string; subject: string; repo: string; n: number }>;
+  files: Record<string, { lang: string; h: Array<[number, number]> }>;
+  commits: number;
+  capped: boolean;
+};
+
 export type LandscapeRecent = {
   root: string;
   now: number;

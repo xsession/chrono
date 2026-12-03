@@ -516,6 +516,16 @@ around it the way you find your way around a place:
   back then (uncommitted edits are shown only for windows ending now). The
   strength slider sets the glow and dims the rest of the map. It updates
   live as files change.
+- **Replay the history** (under the map's options) adds a slider over the
+  repository's history: drag it, or press play, to watch files and folders
+  appear, hills grow and shrink with each file's size, and islands take
+  shape as their folders fill up. Files new at that point get a green ring;
+  the bar shows the date, the commit, and how many files and lines there
+  were. Deleted files have their place on the map while they existed, and
+  submodules' own histories run on the same time line. Very long histories
+  start from a point that holds everything older than the last 4,000
+  commits. The heatmap stays on with its own settings, glowing only on
+  files that exist at that point. *Today ✕* goes back to the normal map.
 - **Explore** a file to see its roads in and out. **Route** gives directions
   between two files along import roads. **Walk** visits the landmarks in a
   fixed order, like a memory palace. **Runtime** overlays a profiler trace

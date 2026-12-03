@@ -82,6 +82,11 @@ input[type=search],select{font:16px Overpass,sans-serif;color:var(--ink);backgro
 .rd{flex:none;width:14px;height:14px;border-radius:4px;background:var(--terr);border:1.5px dashed var(--terr)}
 .xr{display:flex;justify-content:space-between;gap:10px;font-size:14px;padding:3px 0}.xr span{color:var(--soft);text-align:right;flex:none}
 .tl{position:absolute;left:14px;right:176px;bottom:52px;display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:4px 8px;align-items:center;background:color-mix(in srgb,var(--bg) 92%,transparent);border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 1px 4px #0002}
+.ht{position:absolute;left:14px;right:176px;bottom:52px;display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:4px 8px;align-items:center;background:color-mix(in srgb,var(--bg) 92%,transparent);border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:0 1px 4px #0002}.ht[hidden]{display:none}
+.ht button{min-width:36px;min-height:36px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--ink);font:700 15px Overpass,sans-serif;cursor:pointer}
+#hslide{width:100%;accent-color:var(--mag)}#hexit{font-size:13px;padding:0 10px}
+#htxt{grid-column:1/4;font-size:12.5px;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#htxt b{color:var(--ink)}#htxt .born{color:var(--test);font-weight:700}
+@media(max-width:760px){.ht{left:10px;right:128px;bottom:10px;padding:6px}}
 #tlc{width:100%;height:44px;touch-action:none;cursor:ew-resize;display:block}
 #tplay{width:44px;height:44px;border-radius:50%;border:0;background:var(--run);color:#fff;font:800 15px Overpass,sans-serif;cursor:pointer}
 #twhole{min-height:36px;border-radius:8px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);font:600 13px Overpass,sans-serif;padding:0 10px;cursor:pointer}
@@ -104,6 +109,7 @@ details b{font-weight:800}
   <svg class="compass" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="29" r="16" style="fill:var(--bg);stroke:var(--line)"/><path d="M26 14 31 29H21Z" style="fill:var(--mag)"/><path d="M26 44 21 29H31Z" style="fill:var(--ink);opacity:.5"/><text x="26" y="10" text-anchor="middle" style="font:800 10px Overpass,sans-serif;fill:var(--ink)">N</text></svg>
   <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zhome" aria-label="Show whole map">⌂</button></div>
   <div class="lod" id="lod">Survey view</div>
+  <div class="ht" id="ht" hidden role="group" aria-label="Repository history"><button id="hplay" aria-label="Play the history">▶</button><input type="range" id="hslide" min="0" max="0" value="0" aria-label="Point in the repository's history"><button id="hexit" title="Back to the map of today">Today ✕</button><span id="htxt" aria-live="polite"></span></div>
   <div class="tl" id="tl" hidden><button id="tplay" aria-label="Play the run">▶</button><canvas id="tlc" aria-label="Activity over time: drag to scrub"></canvas><button id="twhole">Whole run</button><span id="tlt"></span></div>
   <canvas id="mini" aria-label="Overview map: tap to jump"></canvas>
   <div class="toast" id="toast" hidden></div>
@@ -149,6 +155,7 @@ details b{font-weight:800}
     <p class="heatkey"><span>older</span><i></i><span>newer</span><b></b><span>uncommitted</span></p>
     <p class="heatkey" id="heatStat"></p>
    </div>
+   <button class="btn" id="histBtn" hidden title="Scroll through the repository's history: files appear, grow and go as the commits did">⏳ Replay the history</button>
    <label class="chk" id="terrRow" hidden><input type="checkbox" id="terr" checked> Show git submodules as territories</label>
    <label class="lbl">Height shows<select id="elev"><option value="size">Amount of code</option><option value="imp">How many files depend on it</option></select></label>
   </div>
@@ -326,8 +333,8 @@ function layoutNode(n,r,d,dirs,reg){
  n.rect=R;n.depth=d;if(d>0){dirs.push(n);n.uid=dirs.length}if(d===1)reg=n;
  const items=[...n.kids.values()].map(k=>({w:k.w,k})).concat(n.files.map(f=>({w:f.w,f})));items.sort((a,b)=>b.w-a.w);
  for(const c of squarify(items,R)){
-  if(c.it.k)layoutNode(c.it.k,c.rect,d+1,dirs,reg);
-  else{const f=c.it.f,q=c.rect;f.reg=reg;f.cell=q;f.x=q.x+q.w*(.5+(hash(f.path)-.5)*.3);f.y=q.y+q.h*(.5+(hash(f.path+'#')-.5)*.3);f.r=Math.max(1.5,Math.min(q.w,q.h)/2)}
+  if(c.it.k){c.it.k.par=n;layoutNode(c.it.k,c.rect,d+1,dirs,reg)}
+  else{const f=c.it.f,q=c.rect;f.reg=reg;f.node=n;f.cell=q;f.x=q.x+q.w*(.5+(hash(f.path)-.5)*.3);f.y=q.y+q.h*(.5+(hash(f.path+'#')-.5)*.3);f.r=Math.max(1.5,Math.min(q.w,q.h)/2)}
  }
 }
 const ctrl=(a,b,k=.15)=>{const dx=b.x-a.x,dy=b.y-a.y;return[(a.x+b.x)/2-dy*k,(a.y+b.y)/2+dx*k]};
@@ -401,8 +408,8 @@ function terrainBuild(){
   const nz=(vnoise(x/45,y/45)-.5)*24+(vnoise(x/13+50,y/13)-.5)*8;
   for(const o of isl){const ax=Math.abs(x-o.cx),ay=Math.abs(y-o.cy);if(ax>o.hw+24||ay>o.hh+24)continue;const qx=ax-o.hw+o.rad,qy=ay-o.hh+o.rad;const d=Math.hypot(Math.max(qx,0),Math.max(qy,0))+Math.min(Math.max(qx,qy),0)-o.rad+nz;const v=d<-6?1:d>6?0:(6-d)/12;if(v>m){m=v;if(m>=1)break}}
   mask[j*GW+i]=m}}
- const met=f=>elev==='size'?Math.log2(2+f.loc):Math.log2(1+f.inn.size*3);let mxm=0;for(const f of P.files)mxm=Math.max(mxm,met(f));
- for(const f of P.files){const a=.2+.8*(mxm?met(f)/mxm:0),s=Math.max(cs*2.2,f.r*1.05),R=s*3,k2=1/(2*s*s);
+ const met=f=>elev==='size'?Math.log2(2+f.loc):Math.log2(1+f.inn.size*3);let mxm=0;for(const f of P.files)if(!f.off)mxm=Math.max(mxm,met(f));
+ for(const f of P.files){if(f.off)continue;const a=.2+.8*(mxm?met(f)/mxm:0),s=Math.max(cs*2.2,f.r*1.05),R=s*3,k2=1/(2*s*s);
   const i0=Math.max(0,Math.floor((f.x-R)/cs)),i1=Math.min(GW-1,Math.ceil((f.x+R)/cs)),j0=Math.max(0,Math.floor((f.y-R)/ch)),j1=Math.min(GH-1,Math.ceil((f.y+R)/ch));
   for(let j=j0;j<=j1;j++){const dy=(j+.5)*ch-f.y;for(let i=i0;i<=i1;i++){const dx=(i+.5)*cs-f.x;bump[j*GW+i]+=a*Math.exp(-(dx*dx+dy*dy)*k2)}}}
  let bm=0;for(let k=0;k<N;k++)if(bump[k]>bm)bm=bump[k];bm=bm*.85||1;
@@ -413,7 +420,7 @@ function terrainBuild(){
  P.borders=[];P.tdepth=null;
  if(terrOn&&P.repos.length>1){
   const own=new Int16Array(N).fill(-1);
-  for(const f of P.files){const q=f.cell,i0=Math.max(0,Math.floor(q.x/cs)),i1=Math.min(GW-1,Math.floor((q.x+q.w)/cs)),j0=Math.max(0,Math.floor(q.y/ch)),j1=Math.min(GH-1,Math.floor((q.y+q.h)/ch));for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++)own[j*GW+i]=f.repo.id}
+  for(const f of P.files){if(f.off)continue;const q=f.cell,i0=Math.max(0,Math.floor(q.x/cs)),i1=Math.min(GW-1,Math.floor((q.x+q.w)/cs)),j0=Math.max(0,Math.floor(q.y/ch)),j1=Math.min(GH-1,Math.floor((q.y+q.h)/ch));for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++)own[j*GW+i]=f.repo.id}
   const td=new Uint8Array(N);
   for(const r of P.repos){if(!r.depth||!r.bb)continue;let ind=new Float32Array(N);for(let k=0;k<N;k++){const o=own[k];if(o>=0&&P.repos[o].anc.has(r.id))ind[k]=1}ind=boxBlur(boxBlur(ind,3),3);for(let k=0;k<N;k++)if(ind[k]>=.5&&r.depth>td[k])td[k]=r.depth;P.borders.push({r,p:iso(ind,.5)})}
   P.tdepth=td;
@@ -485,7 +492,7 @@ function draw(){
  cx.strokeStyle=C.soft+'.5)';cx.lineWidth=1.2/s;cx.stroke(coast);
  for(const b of P.borders){const d=b.r.depth,hi=P.hiRepo===b.r.id;cx.setLineDash(d===1?[10/s,5/s]:d===2?[5/s,4/s]:[1.5/s,4/s]);cx.strokeStyle=C.halo;cx.lineWidth=(hi?7:4.5)/s;cx.stroke(b.p);cx.strokeStyle=C.terrLine;cx.lineWidth=(hi?3.5:1.8)/s;cx.stroke(b.p)}cx.setLineDash([]);
  const runOn=mode==='run'&&RT;if(runOn)cx.globalAlpha=.3;
- if(kz<1.8){for(const h of P.highways){const w=(.6+Math.log2(1+h.n)*.85)*Math.max(.45,Math.min(1,vw/900));cx.strokeStyle=C.halo;cx.lineWidth=(w+2)/s;cx.stroke(h.p);cx.strokeStyle=C.road+'.42)';cx.lineWidth=w/s;if(h.cross)cx.setLineDash([Math.max(6,w*1.6)/s,Math.max(4,w)/s]);cx.stroke(h.p);cx.setLineDash([])}}
+ if(kz<1.8&&!histOn){for(const h of P.highways){const w=(.6+Math.log2(1+h.n)*.85)*Math.max(.45,Math.min(1,vw/900));cx.strokeStyle=C.halo;cx.lineWidth=(w+2)/s;cx.stroke(h.p);cx.strokeStyle=C.road+'.42)';cx.lineWidth=w/s;if(h.cross)cx.setLineDash([Math.max(6,w*1.6)/s,Math.max(4,w)/s]);cx.stroke(h.p);cx.setLineDash([])}}
  else{const dn=Math.min(1,Math.sqrt(3000/Math.max(1,P.edges.length)));cx.strokeStyle=C.road+((kz<3?.16:.24)*Math.max(.25,dn)).toFixed(3)+')';cx.lineWidth=.9/s;cx.stroke(streets)}
  cx.globalAlpha=1;if(runOn)drawRunWorld(s);
  if(heatOn&&REC&&!runOn)drawHeat(s);
@@ -497,10 +504,11 @@ function draw(){
  cx.setTransform(dpr,0,0,dpr,0,0);boxes.length=0;
  const T=f=>[f.x*s+ox,f.y*s+oy],vis=f=>!fogOn||P.rev.has(f.id),on=(x,y)=>x>-20&&y>-20&&x<vw+20&&y<vh+20;
  cx.fillStyle=C.soft+'.7)';
- for(const f of P.files){const pr=f.r*s;if(pr<3.5||!vis(f))continue;const[x,y]=T(f);if(!on(x,y))continue;cx.beginPath();cx.arc(x,y,Math.min(4.5,1.4+pr*.05),0,7);cx.fill()}
- for(const f of P.hubs){const[x,y]=T(f);if(on(x,y))tower(x,y)}
- for(const f of P.testEntries){if(!vis(f))continue;const[x,y]=T(f);if(on(x,y))testStar(x,y)}
- for(const f of P.entries){const[x,y]=T(f);if(on(x,y))star(x,y)}
+ for(const f of P.files){const pr=f.r*s;if(f.off||pr<3.5||!vis(f))continue;const[x,y]=T(f);if(!on(x,y))continue;cx.beginPath();cx.arc(x,y,Math.min(4.5,1.4+pr*.05),0,7);cx.fill()}
+ if(histOn)drawBorn(T,on);
+ for(const f of P.hubs){if(f.off)continue;const[x,y]=T(f);if(on(x,y))tower(x,y)}
+ for(const f of P.testEntries){if(f.off||!vis(f))continue;const[x,y]=T(f);if(on(x,y))testStar(x,y)}
+ for(const f of P.entries){if(f.off)continue;const[x,y]=T(f);if(on(x,y))star(x,y)}
  if(route){for(const f of[route.path[0],route.path[route.path.length-1]]){const[x,y]=T(f);dot(x,y,6,C.mag)}}
  if(mode==='walk'&&tourI>=0){const[x,y]=T(tour[tourI]);cx.beginPath();cx.arc(x,y,13,0,7);cx.lineWidth=5;cx.strokeStyle=C.halo;cx.stroke();cx.lineWidth=2.5;cx.strokeStyle=C.brown;cx.stroke()}
  if(runOn)drawRunScreen(T,s);
@@ -509,17 +517,17 @@ function draw(){
  if(route)for(const f of route.path){const[x,y]=T(f);label(f.name,x+9,y+4,`600 13px ${FF}`,C.ink)}
  if(mode==='walk')tour.forEach((f,i)=>{const[x,y]=T(f);label(`${i+1}. ${f.name}`,x+10,y+4,`600 13px ${FF}`,C.ink)});
  for(const b of P.borders){const r=b.r,bb=r.lb,sw=bb.w*s;if(sw<56)continue;const x=(bb.x+bb.w/2)*s+ox,y=bb.y*s+oy+(r.depth*4)+16;if(label(r.title,x,y,`800 ${sw>220?16:13}px ${FF}`,C.terrInk,true)&&r.sha)label('@'+r.sha,x,y+15,`400 12px ${FF}`,C.terrInk,true)}
- for(const d of P.dirs){if(d.depth!==1)continue;const sw=d.rect.w*s;if(sw<70||sw>vw*3)continue;label(short(d.name),(d.rect.x+d.rect.w/2)*s+ox,(d.rect.y+d.rect.h/2)*s+oy,`italic 600 19px ${FF}`,C.label,true)}
- for(const f of[...P.entries,...P.hubs]){const[x,y]=T(f);label(f.name,x+10,y+4,`600 13px ${FF}`,C.ink)}
- for(const d of P.dirs){if(d.depth===1)continue;const sw=d.rect.w*s;if(sw<70||(d.depth===1?sw>vw*3:sw>vw*1.1))continue;const fs=d.depth===1?19:d.depth===2?15:13;label(short(d.name),(d.rect.x+d.rect.w/2)*s+ox,(d.rect.y+d.rect.h/2)*s+oy,`italic 600 ${fs}px ${FF}`,C.label,true)}
- let n=0;for(const f of P.byLoc){if(n>300)break;if(f.r*s<16||!vis(f))continue;const[x,y]=T(f);if(!on(x,y))continue;n++;label(f.name,x+7,y+4,`400 12px ${FF}`,C.ink)}
+ for(const d of P.dirs){if(d.depth!==1||(histOn&&!d.on))continue;const sw=d.rect.w*s;if(sw<70||sw>vw*3)continue;label(short(d.name),(d.rect.x+d.rect.w/2)*s+ox,(d.rect.y+d.rect.h/2)*s+oy,`italic 600 19px ${FF}`,C.label,true)}
+ for(const f of[...P.entries,...P.hubs]){if(f.off)continue;const[x,y]=T(f);label(f.name,x+10,y+4,`600 13px ${FF}`,C.ink)}
+ for(const d of P.dirs){if(d.depth===1||(histOn&&!d.on))continue;const sw=d.rect.w*s;if(sw<70||(d.depth===1?sw>vw*3:sw>vw*1.1))continue;const fs=d.depth===1?19:d.depth===2?15:13;label(short(d.name),(d.rect.x+d.rect.w/2)*s+ox,(d.rect.y+d.rect.h/2)*s+oy,`italic 600 ${fs}px ${FF}`,C.label,true)}
+ let n=0;for(const f of P.byLoc){if(n>300)break;if(f.off||f.r*s<16||!vis(f))continue;const[x,y]=T(f);if(!on(x,y))continue;n++;label(f.name,x+7,y+4,`400 12px ${FF}`,C.ink)}
  $('#lod').textContent=kz<1.8?'Survey view: regions and highways':kz<4?'District view: every import road':'Street view: every file named';
  minimap();
 }
 function minimap(){
  const w=150,h=105;mx.setTransform(dpr,0,0,dpr,0,0);mx.clearRect(0,0,w,h);mx.imageSmoothingEnabled=true;mx.drawImage(terr,0,0,w,h);if(fogOn&&fogCv)mx.drawImage(fogCv,0,0,w,h);
  const s=sc(),k=w/W;
- if(heatOn&&REC&&P.heat&&mode!=='run'){const hc=heatCol();for(const f of P.files){const v=P.heat[f.id];if(!v)continue;mx.fillStyle=`rgba(${hc(v)},${(.35+.65*v*heatK).toFixed(3)})`;mx.beginPath();mx.arc(f.x*k,f.y*k,1+2*v,0,7);mx.fill()}}mx.strokeStyle=C.mag;mx.lineWidth=1.5;mx.strokeRect((cam.x-vw/2/s)*k,(cam.y-vh/2/s)*k,vw/s*k,vh/s*k);
+ if(heatOn&&REC&&P.heat&&mode!=='run'){const hc=heatCol();for(const f of P.files){const v=P.heat[f.id];if(!v||f.off)continue;mx.fillStyle=`rgba(${hc(v)},${(.35+.65*v*heatK).toFixed(3)})`;mx.beginPath();mx.arc(f.x*k,f.y*k,1+2*v,0,7);mx.fill()}}mx.strokeStyle=C.mag;mx.lineWidth=1.5;mx.strokeRect((cam.x-vw/2/s)*k,(cam.y-vh/2/s)*k,vw/s*k,vh/s*k);
 }
 
 /* ---------- camera ---------- */
@@ -553,8 +561,9 @@ $('#zin').onclick=()=>flyTo(cam.x,cam.y,cam.k*1.8);$('#zout').onclick=()=>flyTo(
 function tap(sx,sy){
  if(!P)return;const s=sc(),ox=vw/2-cam.x*s,oy=vh/2-cam.y*s,w=toWorld(sx,sy),inR=(p,r)=>p.x>=r.x&&p.y>=r.y&&p.x<=r.x+r.w&&p.y<=r.y+r.h;
  const near=(list,R)=>{let b=null,bd=R*R;for(const f of list){const dx=f.x*s+ox-sx,dy=f.y*s+oy-sy,d=dx*dx+dy*dy;if(d<bd){bd=d;b=f}}return b};
- if(cam.k<1.8){const lm=near([...P.entries,...P.hubs],20);if(lm){onPick(lm);return}const d=P.dirs.find(d=>d.depth===1&&inR(w,d.rect));if(d){flyTo(d.rect.x+d.rect.w/2,d.rect.y+d.rect.h/2,Math.min(W/d.rect.w,H/d.rect.h)*.9);return}}
- const f=near(P.files,26)||P.files.find(f=>inR(w,f.cell));if(f)onPick(f);
+ const live=l=>histOn?l.filter(f=>!f.off):l;
+ if(cam.k<1.8){const lm=near(live([...P.entries,...P.hubs]),20);if(lm){onPick(lm);return}const d=P.dirs.find(d=>d.depth===1&&inR(w,d.rect));if(d){flyTo(d.rect.x+d.rect.w/2,d.rect.y+d.rect.h/2,Math.min(W/d.rect.w,H/d.rect.h)*.9);return}}
+ const f=near(live(P.files),26)||live(P.files).find(f=>inR(w,f.cell));if(f)onPick(f);
 }
 function onPick(f){if(mode==='route'){if(rPick==='from'){rFrom=f;rPick='to'}else{rTo=f;rPick='from'}select(f);calcRoute()}else select(f)}
 function goTo(f){onPick(f);flyTo(f.x,f.y,Math.max(cam.k,Math.min(10,40/(f.r*fit))))}
@@ -693,14 +702,14 @@ function drawHeat(s){
  /* Dim the land so the glow reads; the slider sets both. */
  const p=heatPal(),hc=heatCol();cx.fillStyle=`rgba(${p.wash},${(.5*heatK).toFixed(3)})`;cx.fillRect(-W,-H,3*W,3*H);
  const x0=cam.x-vw/2/s-60,x1=cam.x+vw/2/s+60,y0=cam.y-vh/2/s-60,y1=cam.y+vh/2/s+60;
- for(const f of P.files){const v=P.heat[f.id];if(!v||f.x<x0||f.x>x1||f.y<y0||f.y>y1)continue;if(fogOn&&!P.rev.has(f.id))continue;
+ for(const f of P.files){const v=P.heat[f.id];if(!v||f.off||f.x<x0||f.x>x1||f.y<y0||f.y>y1)continue;if(fogOn&&!P.rev.has(f.id))continue;
   const R=Math.max(8,f.r*(1+.9*v)),c=hc(v),g=cx.createRadialGradient(f.x,f.y,0,f.x,f.y,R);
   g.addColorStop(0,`rgba(${c},${(heatK*(.3+.6*v)).toFixed(3)})`);g.addColorStop(.55,`rgba(${c},${(heatK*(.15+.35*v)).toFixed(3)})`);g.addColorStop(1,`rgba(${c},0)`);
   cx.fillStyle=g;cx.beginPath();cx.arc(f.x,f.y,R,0,7);cx.fill()}
 }
 function drawHeatScreen(T,vis,on){
  const p=heatPal();cx.strokeStyle=rgb(p.hot);cx.lineWidth=2.2;const top=[];
- for(const f of P.files){const v=P.heat[f.id];if(!v||!vis(f))continue;const[x,y]=T(f);if(!on(x,y))continue;const r=REC.files[f.path];
+ for(const f of P.files){const v=P.heat[f.id];if(!v||f.off||!vis(f))continue;const[x,y]=T(f);if(!on(x,y))continue;const r=REC.files[f.path];
   if(r&&r.w){cx.beginPath();cx.arc(x,y,6.5,0,7);cx.stroke()}top.push([v,f,x,y])}
  if(top.length<=60)top.sort((a,b)=>b[0]-a[0]).slice(0,12).forEach(([v,f,x,y])=>label(f.name,x+9,y+4,`700 12px ${FF}`,C.ink));
 }
@@ -741,6 +750,76 @@ const numWin=()=>{const n=+$('#heatNum').value;if(n>0)setWin(n*+$('#heatUnit').v
 $('#heatNum').addEventListener('change',numWin);$('#heatUnit').addEventListener('change',numWin);
 $('#heatEnd').addEventListener('change',e=>{const v=e.target.value;let end=null;if(v){const t=new Date(`${v}T23:59:59`).getTime()/1000;if(t<Date.now()/1000)end=Math.floor(t)}heatEnd=end;heatApply();heatPref()});
 $('#heatEndNow').addEventListener('click',()=>{heatEnd=null;heatApply();heatPref()});
+
+/* ---------- history: the landscape through time (Chrono sends sizes per commit) ---------- */
+let HIST=null,histOn=false,histK=-1,histWant=false,histPlayT=0,histNext=-1,histRaf=0,SCAN=null,SCAN_NOTE='';
+/* Size of a file at snapshot k: the last change at or before k (0: not there). */
+const histAt=(h,k)=>{let lo=0,hi=h.length-1,v=0;while(lo<=hi){const m=(lo+hi)>>1;if(h[m][0]<=k){v=h[m][1];lo=m+1}else hi=m-1}return v};
+function histEnter(){
+ if(!SCAN||histOn)return;
+ if(!HIST){histWant=true;toChrono({type:'history'});toast('Reading the repository history…',true);return}
+ histStart();
+}
+function histStart(){
+ histWant=false;if(!HIST||!HIST.snapshots.length){toast('This repository has no history to replay yet.');return}
+ /* One layout for every file that ever existed, so nothing jumps while scrubbing. */
+ const now=new Map(SCAN.files.map(r=>[r.path,r])),recs=SCAN.files.slice();
+ for(const p in HIST.files){if(now.has(p))continue;let mx=0;for(const x of HIST.files[p].h)mx=Math.max(mx,x[1]);if(mx>0)recs.push({path:p,lang:HIST.files[p].lang||'Other',loc:Math.max(1,Math.round(mx*.85)),specs:[],syms:[]})}
+ histOn=true;rtPlay=false;setMode('explore');
+ build(SCAN.name,recs,SCAN.cut||0,false,null,SCAN_NOTE,SCAN.repos);
+ for(const f of P.files){const e=HIST.files[f.path];f.h=e&&e.h.length?e.h:null;f.full=f.loc;const last=f.h?f.h[f.h.length-1][1]:0;
+  /* Map sizes count non-blank lines, history counts all: scale each file to today's size. */
+  f.scale=f.h&&last>0&&now.has(f.path)?f.loc/last:.85}
+ const S=HIST.snapshots.length;$('#hslide').max=String(S-1);$('#ht').hidden=false;$('#histBtn').hidden=true;$('#tl').hidden=true;
+ histK=-1;histApply(S-1);
+ toast(`${HIST.commits.toLocaleString()} commits${HIST.capped?' (older ones folded into the first point)':''}. Drag the slider or press play.`);
+}
+function histExit(){
+ if(!histOn)return;histOn=false;histStop();$('#ht').hidden=true;$('#histBtn').hidden=!SCAN;
+ if(SCAN)build(SCAN.name,SCAN.files,SCAN.cut||0,false,null,SCAN_NOTE,SCAN.repos);
+}
+function histApply(k){
+ if(!histOn||!P)return;const S=HIST.snapshots.length;k=Math.max(0,Math.min(S-1,k));if(k===histK)return;histK=k;
+ let files=0,lines=0,born=0;
+ for(const d of P.dirs)d.on=false;
+ for(const f of P.files){
+  let v;
+  if(f.h)v=Math.round(histAt(f.h,k)*f.scale);else v=k===S-1?f.full:0; /* not in history: new, not committed yet */
+  const was=f.h?histAt(f.h,k-1)>0:false;
+  f.off=v<=0;f.born=!f.off&&k>0&&!was;
+  if(f.off)continue;
+  f.loc=Math.max(1,v);files++;lines+=f.loc;if(f.born)born++;
+  for(let n=f.node;n&&!n.on;n=n.par)n.on=true;
+ }
+ /* Islands: each region covers only the files it has at this point. */
+ const box=new Map(),loose=[];
+ for(const f of P.files){if(f.off)continue;const q=f.cell;if(!f.reg){loose.push({x:q.x-6,y:q.y-6,w:q.w+12,h:q.h+12});continue}
+  const b=box.get(f.reg);if(b){b.x0=Math.min(b.x0,q.x);b.y0=Math.min(b.y0,q.y);b.x1=Math.max(b.x1,q.x+q.w);b.y1=Math.max(b.y1,q.y+q.h)}else box.set(f.reg,{x0:q.x,y0:q.y,x1:q.x+q.w,y1:q.y+q.h})}
+ P.islands=[...box.values()].map(b=>({x:b.x0-8,y:b.y0-8,w:b.x1-b.x0+16,h:b.y1-b.y0+16})).concat(loose);
+ streets=new Path2D();for(const[a,b]of P.edges){const A=P.files[a],B=P.files[b];if(A.off||B.off)continue;const c=ctrl(A,B);streets.moveTo(A.x,A.y);streets.quadraticCurveTo(c[0],c[1],B.x,B.y)}
+ P.byLoc=[...P.files].sort((a,b)=>b.loc-a.loc);
+ terrainBuild();paintTerrain();req();
+ const sn=HIST.snapshots[k],date=new Date(sn.t*1000);
+ $('#hslide').value=String(k);$('#htxt').title=`${date.toLocaleString()} · ${sn.subject} · ${sn.sha}`;
+ $('#htxt').innerHTML=`<b>${date.toLocaleDateString()}</b> · ${esc(sn.subject)} <span style="opacity:.7">${esc(sn.sha.slice(0,8))}${sn.repo?' in '+esc(sn.repo):''}</span> · ${files.toLocaleString()} files · ${lines.toLocaleString()} lines${born?` · <span class="born">+${born} new</span>`:''} · commit ${sn.n.toLocaleString()} of ${HIST.commits.toLocaleString()}`;
+}
+/* New files at this point get a green ring. */
+function drawBorn(T,on){const s=sc();cx.lineWidth=2;cx.strokeStyle=C.test;for(const f of P.files){if(!f.born||f.off)continue;const[x,y]=T(f);if(!on(x,y))continue;cx.beginPath();cx.arc(x,y,Math.max(5,Math.min(14,f.r*s*.6)),0,7);cx.stroke()}}
+/* Slider moves are applied once per frame: rebuilding the terrain is the slow part. */
+function histGoto(k){histNext=k;if(!histRaf)histRaf=requestAnimationFrame(()=>{histRaf=0;if(histNext>=0){const n=histNext;histNext=-1;histApply(n)}})}
+function histStop(){clearInterval(histPlayT);histPlayT=0;$('#hplay').textContent='▶';$('#hplay').setAttribute('aria-label','Play the history')}
+function histPlay(){
+ if(histPlayT){histStop();return}
+ const S=HIST.snapshots.length;if(histK>=S-1)histApply(0);
+ $('#hplay').textContent='⏸';$('#hplay').setAttribute('aria-label','Pause');
+ const step=Math.max(1,Math.round(S/160));
+ histPlayT=setInterval(()=>{if(histK>=S-1){histStop();return}histGoto(Math.min(S-1,histK+step))},reduce?400:110);
+}
+$('#histBtn').addEventListener('click',histEnter);
+$('#hexit').addEventListener('click',histExit);
+$('#hplay').addEventListener('click',histPlay);
+$('#hslide').addEventListener('input',e=>{histStop();histGoto(+e.target.value)});
+$('#hslide').addEventListener('keydown',e=>{if(e.key==='Escape')histExit()});
 
 /* ---------- runtime ---------- */
 let RT=null,rtT=-1,rtPlay=false,rtLast=0,rtDrawn=0,rtPanel=0,rtCv=null,rtRaf=0,rtHeat=null,rtKey='';
@@ -1044,10 +1123,12 @@ if(EMBED){
   if(d.type==='theme'){document.documentElement.dataset.theme=d.dark?'dark':'light'}
   else if(d.type==='loading'){toast(d.text||'Reading the repository…',true)}
   else if(d.type==='error'){toast(String(d.text||'Could not read the repository.'),true)}
-  else if(d.type==='scan'&&d.scan&&Array.isArray(d.scan.files)){const sc0=d.scan;if(!sc0.files.length){toast('No source files found in this repository.',true);return}memStore.clear();if(d.saved)memStore.set('codemap:'+sc0.name,d.saved);setMode('explore');build(sc0.name,sc0.files,sc0.cut||0,false,null,d.note||'',sc0.repos);toast(`Mapped ${sc0.files.length.toLocaleString()} files. Tap a hill to stand on it.`)}
+  else if(d.type==='scan'&&d.scan&&Array.isArray(d.scan.files)){const sc0=d.scan;if(!sc0.files.length){toast('No source files found in this repository.',true);return}memStore.clear();if(d.saved)memStore.set('codemap:'+sc0.name,d.saved);if(histOn){histOn=false;histStop();$('#ht').hidden=true}SCAN=sc0;SCAN_NOTE=d.note||'';HIST=null;$('#histBtn').hidden=false;setMode('explore');build(sc0.name,sc0.files,sc0.cut||0,false,null,d.note||'',sc0.repos);toast(`Mapped ${sc0.files.length.toLocaleString()} files. Tap a hill to stand on it.`)}
   else if(d.type==='recent'&&d.recent&&d.recent.files){REC=d.recent;$('#heatRow').hidden=false;
    const pr=d.prefs;if(pr&&!heatPrefsRead){heatOn=!!pr.on;heatK=Math.min(1,Math.max(.1,+pr.k||.7));const w=+pr.win;if(w>0)heatWin=Math.min(WALL,Math.max(WMIN,w===30?30.4375:w===90?91.3125:w===365?365.25:w));heatEnd=+pr.end>0?+pr.end:null;$('#heat').checked=heatOn;$('#heatK').value=Math.round(heatK*100)}
    heatPrefsRead=true;$('#heat').checked=heatOn;heatApply()}
+  else if(d.type==='history'&&d.history&&Array.isArray(d.history.snapshots)){HIST=d.history;if(histWant)histStart()}
+  else if(d.type==='history-error'){histWant=false;toast(String(d.text||'Could not read the history.'),true)}
   else if(d.type==='goto'&&P){const f=P.byPath.get(d.path);if(f)goTo(f)}
  });
  toChrono({type:'ready'});

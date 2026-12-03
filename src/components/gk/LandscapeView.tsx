@@ -22,6 +22,7 @@ type Props = {
 type FrameMessage =
   | { source: "chrono-landscape"; type: "ready" }
   | { source: "chrono-landscape"; type: "rescan" }
+  | { source: "chrono-landscape"; type: "history" }
   | { source: "chrono-landscape"; type: "file"; action: string; path: string }
   | { source: "chrono-landscape"; type: "store"; key: string; value: unknown }
   | { source: "chrono-landscape"; type: "pref"; key: string; value: unknown };
@@ -128,6 +129,11 @@ export function LandscapeView({ repositoryPath, onFileAction, liveKey = 0 }: Pro
         post({ type: "theme", dark: true });
       } else if (message.type === "rescan") {
         void load(true);
+      } else if (message.type === "history") {
+        // Sizes of every file through history, for the map's time slider.
+        api.landscapeHistory(repositoryPath)
+          .then((history) => post({ type: "history", history }))
+          .catch((failure) => post({ type: "history-error", text: String(failure).replace(/^Error: /, "") }));
       } else if (message.type === "file" && typeof message.path === "string" && FILE_ACTIONS.has(message.action as LandscapeFileAction)) {
         const root = rootRef.current ?? repositoryPath;
         const owner = reposRef.current.find((repo) => message.path.startsWith(`${repo}/`));

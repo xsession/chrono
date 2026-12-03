@@ -32,6 +32,7 @@ import * as lfs from "./src/lfs.ts";
 import * as ci from "./src/ci.ts";
 import * as updater from "./src/updater.ts";
 import { landscapeScan } from "./src/landscape.ts";
+import { landscapeHistory } from "./src/landscapeHistory.ts";
 import { landscapeRecent } from "./src/landscapeRecent.ts";
 import { waitForChange } from "./src/repoWatch.ts";
 import * as trust from "./src/trust.ts";
@@ -501,6 +502,7 @@ const routes: Record<string, Handler> = {
   submodule_manifest: (body) => submodules.submoduleManifest(bodyPath(body)),
   // Codebase landscape map: one record per source file (imports, symbols, size).
   landscape_scan: (body) => landscapeScan(bodyPath(body), body.force === true),
+  landscape_history: (body) => landscapeHistory(bodyPath(body)),
   // Heatmap overlay: last commit, commit count and uncommitted edits per file.
   landscape_recent: (body) => landscapeRecent(bodyPath(body), typeof body.days === "number" ? body.days : 90, typeof body.until === "number" ? body.until : null),
   // Long-poll: resolves when the repository changes after version `since`.

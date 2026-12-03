@@ -116,6 +116,7 @@ import type {
   LlmServerState,
   LlmStatus,
   LandscapeRecent,
+  LandscapeHistory,
   LandscapeScan,
   RepositoryChange,
 } from "./types";
@@ -407,6 +408,7 @@ export const api = {
     invoke<CommitFileChange[]>("diff_commit_files", { path, from, to }),
   submoduleTree: (path: string) => invoke<SubmoduleTree>("submodule_tree", { path }),
   landscapeScan: (path: string, force = false) => invoke<LandscapeScan>("landscape_scan", { path, force }),
+  landscapeHistory: (path: string) => invoke<LandscapeHistory>("landscape_history", { path }),
   landscapeRecent: (path: string, days = 365, until: number | null = null) => invoke<LandscapeRecent>("landscape_recent", { path, days, until }),
   /** Long-poll: resolves when the repository changes after `since` (-1 = now). */
   waitForChange: (path: string, since: number) => invoke<RepositoryChange>("repository_wait_change", { path, since }),
