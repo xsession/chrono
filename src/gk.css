@@ -337,18 +337,18 @@
 .tg-diff-meta { display: flex; justify-content: space-between; color: var(--gk-grey); font-size: 11px; }
 .tg-diff-meta b { color: var(--gk-green); font-weight: 600; } .tg-diff-meta i { color: var(--gk-red); font-style: normal; }
 .tg-diff-scroll { flex: 1; min-height: 200px; max-height: 70vh; overflow: auto; border: 1px solid var(--gk-line); }
-.tg-log { flex: 1; min-height: 480px; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1.2fr); gap: 6px; }
-.tg-log-list { grid-column: 1 / 3; min-height: 0; overflow: auto; border: 1px solid var(--gk-line); background: #181a1f; }
-.tg-log-head, .tg-log-row { display: grid; grid-template-columns: minmax(0, 1fr) 150px 100px 76px; gap: 8px; align-items: center; padding: 0 8px; }
+.tg-log { flex: 1; min-height: 300px; display: flex; flex-direction: column; }
+.tg-log-list { flex: none; min-height: 0; overflow: auto; border: 1px solid var(--gk-line); background: #181a1f; }
+.tg-log-head, .tg-log-row { display: grid; grid-template-columns: var(--tg-log-cols, minmax(0, 1fr) 150px 100px 76px); gap: 8px; align-items: center; padding: 0 8px; }
 .tg-log-head { position: sticky; top: 0; height: 24px; background: #23262d; color: #aeb6c2; font-size: 11px; }
 .tg-log-row { width: 100%; height: 23px; border: 0; background: transparent; font-size: 11.5px; text-align: left; }
 .tg-log-row > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tg-log-row:hover { background: #2a2e36; }
 .tg-log-row.is-selected { background: #264f78; }
-.tg-log-files { min-height: 0; overflow: auto; border: 1px solid var(--gk-line); background: #181a1f; }
+.tg-log-files { flex: none; min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--gk-line); background: #181a1f; }
 .tg-log-file { display: block; width: 100%; padding: 3px 8px; border: 0; background: transparent; font-size: 11px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tg-log-file:hover { background: #2a2e36; } .tg-log-file.is-selected { background: #264f78; }
-.tg-log-diff { min-height: 0; overflow: auto; border: 1px solid var(--gk-line); }
+.tg-log-diff { flex: 1; min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--gk-line); }
 .tg-blame { max-height: 70vh; overflow: auto; border: 1px solid var(--gk-line); background: #181a1f; font-size: 11.5px; }
 .tg-blame-line { display: grid; grid-template-columns: 220px 48px minmax(0, 1fr); align-items: center; min-height: 18px; }
 .tg-blame-line.c0 { background: #1f2a33; } .tg-blame-line.c1 { background: #232129; } .tg-blame-line.c2 { background: #1d2a24; }
@@ -1136,3 +1136,17 @@ html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid
 .fv-body .ux-diff-line { content-visibility: auto; contain-intrinsic-size: auto 18px; }
 .fv-body .ux-diff-line.is-current { box-shadow: inset 3px 0 0 var(--gk-blue); }
 .fv-gap { padding: 2px 12px; color: var(--gk-grey); font-size: 11.5px; background: color-mix(in srgb, var(--gk-blue) 7%, transparent); border-block: 1px dashed var(--gk-line); }
+
+/* Drag bars between panes (Splitter.tsx) */
+.ux-splitter { flex: none; position: relative; touch-action: none; outline: none; z-index: 2; }
+.ux-splitter.is-horizontal { height: 7px; cursor: row-resize; }
+.ux-splitter.is-vertical { width: 7px; cursor: col-resize; }
+.ux-splitter::after { content: ""; position: absolute; border-radius: 2px; background: transparent; transition: background .12s; }
+.ux-splitter.is-horizontal::after { left: 0; right: 0; top: 2px; height: 3px; }
+.ux-splitter.is-vertical::after { top: 0; bottom: 0; left: 2px; width: 3px; }
+.ux-splitter:hover::after, .ux-splitter:focus-visible::after, .ux-splitter:active::after { background: var(--gk-blue); }
+/* Log window: resizable, panes split by drag bars, columns resizable */
+.tg-dialog.is-resizable { resize: both; overflow: hidden; height: min(760px, calc(100vh - 40px)); min-width: 560px; min-height: 420px; max-width: calc(100vw - 20px); max-height: calc(100vh - 20px); }
+.tg-log-bottom { flex: 1; min-height: 0; display: flex; }
+.tg-log-head > span { position: relative; overflow: visible; white-space: nowrap; }
+.tg-log-head .tg-col-bar { position: absolute; left: -7.5px; top: 0; bottom: 0; height: auto; }

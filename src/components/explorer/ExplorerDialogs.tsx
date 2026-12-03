@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "../../api";
 import type { BlameResult, CommitDiffHunk, CommitRecord, ExplorerProperties, FileChange, StashRef } from "../../types";
@@ -7,6 +7,7 @@ import { CommitDiffView } from "../CommitDiffView";
 import { Icon } from "../Icon";
 import { pushToast } from "../../toastBus";
 import { FileView, type FileViewLayout, type FileViewMode } from "./FileView";
+import { Splitter } from "../Splitter";
 import { plural } from "../../plural";
 
 export type ExplorerDialog =
@@ -53,7 +54,7 @@ function statusLabel(change: FileChange): { text: string; kind: string } {
   }
 }
 
-function Shell({ title, icon, wide, children, footer, onClose }: { title: string; icon?: Parameters<typeof Icon>[0]["name"]; wide?: boolean; children: ReactNode; footer?: ReactNode; onClose: () => void }) {
+function Shell({ title, icon, wide, className = "", children, footer, onClose }: { title: string; icon?: Parameters<typeof Icon>[0]["name"]; wide?: boolean; className?: string; children: ReactNode; footer?: ReactNode; onClose: () => void }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
@@ -61,7 +62,7 @@ function Shell({ title, icon, wide, children, footer, onClose }: { title: string
   }, [onClose]);
   return (
     <div className="ux-modal-backdrop tg-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className={`ux-dialog tg-dialog${wide ? " is-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+      <div className={`ux-dialog tg-dialog${wide ? " is-wide" : ""}${className ? ` ${className}` : ""}`} role="dialog" aria-modal="true" aria-label={title}>
         <header className="tg-dialog-title">
           {icon && <Icon name={icon} />}
           <h2>{title}</h2>
@@ -273,7 +274,49 @@ function FileViewDialog({ repositoryPath, onClose, file, mode, layout }: Props &
   );
 }
 
+/** Sizes of the log window's panes, kept between openings. */
+type LogLayout = { list: number; files: number; author: number; date: number; sha: number };
+const LOG_LAYOUT_KEY = "chrono.explorer.logLayout";
+const LOG_LAYOUT: LogLayout = { list: 220, files: 280, author: 150, date: 100, sha: 76 };
+
+function loadLogLayout(): LogLayout {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LOG_LAYOUT_KEY) ?? "null") as Partial<LogLayout> | null;
+    const merged = { ...LOG_LAYOUT, ...(saved ?? {}) };
+    return Object.fromEntries(Object.entries(merged).map(([key, value]) => [key, Number.isFinite(value) && value > 0 ? value : LOG_LAYOUT[key as keyof LogLayout]])) as LogLayout;
+  } catch {
+    return LOG_LAYOUT;
+  }
+}
+
+function useLogLayout() {
+  const [layout, setLayout] = useState(loadLogLayout);
+  const set = (key: keyof LogLayout, value: number) => setLayout((current) => {
+    const next = { ...current, [key]: value };
+    try { localStorage.setItem(LOG_LAYOUT_KEY, JSON.stringify(next)); } catch { /* storage full */ }
+    return next;
+  });
+  const reset = (key: keyof LogLayout) => set(key, LOG_LAYOUT[key]);
+  return { layout, set, reset };
+}
+
 function LogDialog({ repositoryPath, file, onClose, run, busy }: Props & { file: string }) {
+  const { layout, set, reset } = useLogLayout();
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [box, setBox] = useState({ width: 1000, height: 560 });
+  useEffect(() => {
+    const element = boxRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setBox({ width: element.clientWidth, height: element.clientHeight }));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const listHeight = Math.min(layout.list, Math.max(80, box.height - 120));
+  const filesWidth = Math.min(layout.files, Math.max(120, box.width - 240));
+  const columns = `minmax(80px, 1fr) ${layout.author}px ${layout.date}px ${layout.sha}px`;
+  const columnBar = (key: "author" | "date" | "sha", label: string) => (
+    <Splitter vertical invert className="tg-col-bar" value={layout[key]} min={48} max={420} label={`${label} column width`} onChange={(value) => set(key, value)} onReset={() => reset(key)} />
+  );
   const [commits, setCommits] = useState<CommitRecord[] | null>(null);
   const [all, setAll] = useState(false);
   const [selected, setSelected] = useState<CommitRecord | null>(null);
@@ -294,16 +337,16 @@ function LogDialog({ repositoryPath, file, onClose, run, busy }: Props & { file:
     }).catch(() => setFiles([]));
   }, [repositoryPath, selected, file]);
   return (
-    <Shell title={`Log Messages — ${file === "." ? "/" : file}`} icon="history" wide onClose={onClose} footer={<>
+    <Shell title={`Log Messages — ${file === "." ? "/" : file}`} icon="history" wide className="is-resizable" onClose={onClose} footer={<>
       <label className="tg-inline"><input type="checkbox" checked={all} onChange={(event) => setAll(event.target.checked)} />All branches</label>
       <span className="tg-spacer" />
       {selected && file !== "." && <button type="button" className="ux-button" disabled={busy} onClick={() => void run(`Revert ${file} to ${selected.id.slice(0, 8)}`, () => api.explorerAction(repositoryPath, { action: "checkout_revision", files: [file], revision: selected.id }))}>Revert to this revision</button>}
       {selected && <button type="button" className="ux-button" onClick={() => void navigator.clipboard?.writeText(selected.id).then(() => pushToast("SHA copied", "success", 2000))}>Copy SHA</button>}
       <button type="button" className="ux-primary-button" onClick={onClose}>OK</button>
     </>}>
-      <div className="tg-log">
-        <div className="tg-log-list">
-          <div className="tg-log-head"><span>Message</span><span>Author</span><span>Date</span><span>SHA</span></div>
+      <div className="tg-log" ref={boxRef} style={{ ["--tg-log-cols" as string]: columns }}>
+        <div className="tg-log-list" style={{ height: listHeight }}>
+          <div className="tg-log-head"><span>Message</span><span>{columnBar("author", "Author")}Author</span><span>{columnBar("date", "Date")}Date</span><span>{columnBar("sha", "SHA")}SHA</span></div>
           {!commits ? <div className="gk-empty"><i className="ux-spinner" />Loading…</div> : commits.map((commit) => (
             <button key={commit.id} type="button" className={`tg-log-row${selected?.id === commit.id ? " is-selected" : ""}`} onClick={() => setSelected(commit)}>
               <span>{commit.subject}</span><span>{commit.authorName}</span><span>{new Date(commit.authoredAt).toLocaleDateString()}</span><code>{commit.id.slice(0, 8)}</code>
@@ -311,11 +354,15 @@ function LogDialog({ repositoryPath, file, onClose, run, busy }: Props & { file:
           ))}
           {commits?.length === 0 && <div className="gk-empty">No history.</div>}
         </div>
-        <div className="tg-log-files">
-          {files?.map((path) => <button key={path} type="button" className={`tg-log-file${diffFile === path ? " is-selected" : ""}`} onClick={() => setDiffFile(path)}>{path}</button>)}
-        </div>
-        <div className="tg-log-diff">
-          {selected && diffFile ? <CommitDiffView repositoryPath={repositoryPath} commit={selected.id} file={diffFile} additions={null} deletions={null} binary={false} onClose={() => setDiffFile(null)} /> : <div className="gk-empty">Select a changed file.</div>}
+        <Splitter value={listHeight} min={80} max={Math.max(80, box.height - 120)} label="Commit list height" onChange={(value) => set("list", value)} onReset={() => reset("list")} />
+        <div className="tg-log-bottom">
+          <div className="tg-log-files" style={{ width: filesWidth }}>
+            {files?.map((path) => <button key={path} type="button" className={`tg-log-file${diffFile === path ? " is-selected" : ""}`} title={path} onClick={() => setDiffFile(path)}>{path}</button>)}
+          </div>
+          <Splitter vertical value={filesWidth} min={120} max={Math.max(120, box.width - 240)} label="Changed files width" onChange={(value) => set("files", value)} onReset={() => reset("files")} />
+          <div className="tg-log-diff">
+            {selected && diffFile ? <CommitDiffView repositoryPath={repositoryPath} commit={selected.id} file={diffFile} additions={null} deletions={null} binary={false} onClose={() => setDiffFile(null)} /> : <div className="gk-empty">Select a changed file.</div>}
+          </div>
         </div>
       </div>
     </Shell>
