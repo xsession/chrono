@@ -1113,3 +1113,8 @@ html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid
 /* Changed characters inside a changed line (DiffText.tsx) */
 .ux-diff-line--add mark.ux-diff-word { background: rgba(86, 196, 120, .38); color: inherit; border-radius: 2px; }
 .ux-diff-line--del mark.ux-diff-word { background: rgba(230, 100, 90, .42); color: inherit; border-radius: 2px; }
+
+/* Remove-submodule confirmation */
+.sm-remove-confirm p { margin: 0 0 8px; }
+.sm-remove-confirm ul { margin: 0; padding-left: 18px; }
+.sm-remove-confirm .sm-remove-risk { color: var(--gk-red); font-weight: 600; margin-top: 4px; }

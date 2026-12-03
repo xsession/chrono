@@ -821,6 +821,17 @@ export type SubmoduleTree = {
   totals: { all: number; dirty: number; drift: number; uninitialized: number; conflict: number; detached: number; outdated: number };
   superprojects: Array<{ path: string; name: string }>;
 };
+export type SubmoduleRemovalCheck = {
+  path: string;
+  initialized: boolean;
+  /** Nested submodules that go with it. */
+  nested: string[];
+  /** Where removing it loses work: "<path>: <what>". */
+  risks: string[];
+  /** Repository data that would be deleted, if any. */
+  gitDir: string | null;
+};
+
 export type SubmoduleAction = "init" | "update" | "update_remote" | "sync" | "fetch" | "deinit";
 
 export type FolderEntry = { name: string; path: string; repo: boolean; hidden: boolean };

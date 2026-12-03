@@ -56,6 +56,31 @@ export function submoduleStatus(node: SubmoduleNode): { label: string; tone: "ok
   return { label: "clean", tone: "ok", title: "At the recorded commit, no local changes" };
 }
 
+/** Asks before removing a submodule from its parent repository and says
+ *  what goes with it. Resolves to the force flag, or null when cancelled. */
+export async function askRemoveSubmodule(repositoryPath: string, target: string): Promise<boolean | null> {
+  let check;
+  try {
+    check = await api.submoduleRemovalCheck(repositoryPath, target);
+  } catch (reason) {
+    pushToast(String(reason).replace(/^Error: /, ""), "error", 8000);
+    return null;
+  }
+  const risky = check.risks.length > 0;
+  const message = (
+    <div className="sm-remove-confirm">
+      <p>Remove <strong>{check.path}</strong> from this repository? Its folder{check.gitDir ? ", its repository data in .git/modules" : ""} and its .gitmodules entry are deleted, and the removal is staged for you to commit.</p>
+      {check.nested.length > 0 && <p>{plural(check.nested.length, "nested submodule")} go{check.nested.length === 1 ? "es" : ""} with it: {check.nested.join(", ")}</p>}
+      {risky && <>
+        <p className="sm-remove-risk">This loses work that exists nowhere else:</p>
+        <ul>{check.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul>
+      </>}
+    </div>
+  );
+  const confirmed = await askConfirm("Remove submodule", message, { confirm: risky ? "Remove and lose this work" : "Remove", danger: true });
+  return confirmed ? risky : null;
+}
+
 /** Project map: the whole (nested) submodule hierarchy of a superproject
  *  at a glance — status per node, problems bubbled up to collapsed parents,
  *  filters for "what needs my attention", and per-node actions. */
@@ -220,6 +245,10 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
       { id: "copy-url", label: "Copy URL", icon: "copy", disabled: !node.url, onSelect: () => { void navigator.clipboard?.writeText(node.url ?? ""); } },
       { id: "copy-sha", label: "Copy commit", icon: "copy", onSelect: () => { void navigator.clipboard?.writeText(node.commit); } },
       { kind: "separator", id: "s3" },
+      { id: "remove", label: "Remove from repository…", icon: "trash", danger: true, disabled: busy || node.state === "conflict", onSelect: async () => {
+        const force = await askRemoveSubmodule(repositoryPath, node.path);
+        if (force !== null) await run(`Remove ${node.path}`, () => api.removeSubmodule(repositoryPath, node.path, force)).then(() => load());
+      } },
       { id: "deinit", label: "Deinitialize…", icon: "trash", danger: true, disabled: busy || !initialized, onSelect: async () => {
         if (await askConfirm("Deinitialize submodule", `Remove the checked-out files of ${node.path}? Its repository data stays in .git/modules and it can be initialized again. Local changes block this.`, { confirm: "Deinitialize", danger: true })) await act(`Deinit ${node.path}`, "deinit", node.path);
       } },

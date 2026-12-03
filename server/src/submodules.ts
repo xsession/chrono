@@ -7,6 +7,8 @@
 // as their own nodes, so a parent's change count ignores dirty children
 // (`--ignore-submodules=dirty`) but still counts a moved gitlink.
 
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { AppError } from "./lib/errors.ts";
 import { checkedStdout, repositoryRoot, runGit } from "./lib/git.ts";
@@ -301,6 +303,163 @@ export async function submoduleAction(inputPath: string, action: SubmoduleAction
     return checkedStdout(where, target ? ["fetch", "--all", "--prune"] : ["fetch", "--all", "--prune", "--recurse-submodules=yes"]);
   }
   return checkedStdout(cwd, args[action]);
+}
+
+// ---------------------------------------------------------------------------
+// Removing a submodule from its parent repository: unregister it (deinit),
+// drop the gitlink and its .gitmodules entry (git rm, both staged for the
+// next commit), and delete the repository data git keeps under
+// .git/modules. Local work that would be lost blocks it unless forced.
+// ---------------------------------------------------------------------------
+
+export interface SubmoduleRemovalCheck {
+  path: string;
+  initialized: boolean;
+  /** Nested submodules that go with it. */
+  nested: string[];
+  /** Where removing it loses work: "<path>: <what>". */
+  risks: string[];
+  /** Repository data that would be deleted (absolute), if any. */
+  gitDir: string | null;
+}
+
+async function locateSubmodule(root: string, target: string) {
+  if (!target || path.isAbsolute(target) || target.split(/[\\/]/).includes("..")) throw new AppError("invalid", "Pick one submodule by its path relative to the repository");
+  const links = await walkGitlinks(root);
+  const link = links.find((entry) => entry.path === target);
+  if (!link) throw new AppError("invalid", `${target} is not a submodule of this repository`);
+  const parent = link.parent ?? "";
+  const cwd = parent ? path.join(root, parent) : root;
+  const relative = parent ? target.slice(parent.length + 1) : target;
+  const nested = links.filter((entry) => entry.path.startsWith(`${target}/`));
+  const name = (await readModulesFile(cwd)).get(relative)?.name ?? relative;
+  return { link, cwd, relative, nested, name };
+}
+
+/** The submodule's git directory, only if it lies inside the parent's
+ *  modules folder (never a path the parent does not own). */
+async function moduleGitDir(cwd: string, name: string, checkout: string | null): Promise<string | null> {
+  const modules = path.resolve(cwd, (await checkedStdout(cwd, ["rev-parse", "--git-common-dir"])).trim(), "modules");
+  const candidates: string[] = [];
+  if (checkout) {
+    const own = await runGit(checkout, ["rev-parse", "--absolute-git-dir"]);
+    if (own.code === 0) candidates.push(own.stdout.trim());
+  }
+  candidates.push(path.join(modules, name));
+  for (const candidate of candidates) {
+    const resolved = path.resolve(candidate);
+    if (!resolved.startsWith(modules + path.sep)) continue;
+    try { if ((await fs.stat(resolved)).isDirectory()) return resolved; } catch { /* not there */ }
+  }
+  return null;
+}
+
+/** What a repository holds that exists nowhere else. */
+async function localWork(where: string, checkedOut: boolean): Promise<string[]> {
+  const found: string[] = [];
+  if (checkedOut) {
+    const status = await runGit(where, ["status", "--porcelain", "--ignore-submodules=dirty"]);
+    const lines = status.stdout.split("\n").filter(Boolean);
+    if (lines.length) found.push(`${lines.length} uncommitted or untracked file(s)`);
+  }
+  const unpushed = await runGit(where, ["rev-list", "--count", ...(checkedOut ? ["HEAD"] : []), "--branches", "--not", "--remotes"]);
+  const count = Number(unpushed.stdout.trim()) || 0;
+  if (unpushed.code === 0 && count > 0) found.push(`${count} commit(s) on no remote`);
+  if ((await runGit(where, ["rev-parse", "-q", "--verify", "refs/stash"])).code === 0) found.push("stashed changes");
+  return found;
+}
+
+export async function submoduleRemovalCheck(inputPath: string, target: string): Promise<SubmoduleRemovalCheck> {
+  const root = await repositoryRoot(inputPath);
+  const { link, cwd, nested, name } = await locateSubmodule(root, target);
+  if (link.stage !== 0) throw new AppError("invalid", `${target} is in a merge conflict; resolve it first`);
+  const checkout = link.head ? path.join(root, target) : null;
+  const gitDir = await moduleGitDir(cwd, name, checkout);
+  const risks: string[] = [];
+  const inspect = async (label: string, where: string | null, checkedOut: boolean) => {
+    if (!where) return;
+    for (const item of await localWork(where, checkedOut)) risks.push(`${label}: ${item}`);
+  };
+  await inspect(target, checkout ?? gitDir, Boolean(checkout));
+  for (const entry of nested) if (entry.head) await inspect(entry.path, path.join(root, entry.path), true);
+  return { path: target, initialized: Boolean(link.head), nested: nested.map((entry) => entry.path), risks, gitDir };
+}
+
+/** Section of a git-config style text for submodule `name` removed, and
+ *  whether any submodule entry is left. */
+async function withoutSection(text: string, name: string): Promise<{ text: string; empty: boolean }> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "chrono-gitmodules-"));
+  try {
+    const file = path.join(dir, "gitmodules");
+    await fs.writeFile(file, text);
+    await runGit(null, ["config", "-f", file, "--remove-section", `submodule.${name}`]);
+    const left = await runGit(null, ["config", "-f", file, "--get-regexp", "^submodule\\."]);
+    const result = await fs.readFile(file, "utf8");
+    return { text: result, empty: left.code !== 0 || !left.stdout.trim() };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+export async function removeSubmodule(inputPath: string, target: string, force = false): Promise<string> {
+  const root = await repositoryRoot(inputPath);
+  const check = await submoduleRemovalCheck(root, target);
+  if (check.risks.length && !force) throw new AppError("invalid", `Removing ${target} would lose local work: ${check.risks.join("; ")}`);
+  const { cwd, relative, name } = await locateSubmodule(root, target);
+  const checkout = path.join(root, target);
+  // Old-style submodules keep their .git inside the checkout; move it to
+  // .git/modules first so its data is found and deleted like any other.
+  if (check.initialized) await runGit(cwd, ["submodule", "absorbgitdirs", "--", relative]);
+  const gitDir = check.gitDir ?? await moduleGitDir(cwd, name, check.initialized ? checkout : null);
+
+  // 1. The index, with plumbing: `git rm` and `git submodule deinit` refuse
+  //    when .gitmodules has unstaged edits, and would stop halfway. The
+  //    staged .gitmodules is rebuilt from the staged copy, so unstaged edits
+  //    of the user's stay unstaged.
+  const staged = await runGit(cwd, ["ls-files", "-s", "--", ".gitmodules"]);
+  const stagedEntry = /^(\d+) ([0-9a-f]+) 0\t/.exec(staged.stdout);
+  await checkedStdout(cwd, ["update-index", "--force-remove", "--", relative]);
+  if (stagedEntry) {
+    const blob = await checkedStdout(cwd, ["cat-file", "blob", stagedEntry[2]]);
+    const next = await withoutSection(blob, name);
+    if (next.empty && !next.text.trim()) {
+      await checkedStdout(cwd, ["update-index", "--force-remove", "--", ".gitmodules"]);
+    } else {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), "chrono-gitmodules-"));
+      try {
+        const file = path.join(dir, "gitmodules");
+        await fs.writeFile(file, next.text);
+        const sha = (await checkedStdout(cwd, ["hash-object", "-w", "--", file])).trim();
+        await checkedStdout(cwd, ["update-index", "--cacheinfo", `${stagedEntry[1]},${sha},.gitmodules`]);
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  // 2. The working-tree .gitmodules and the repository's own config.
+  const modulesFile = path.join(cwd, ".gitmodules");
+  try {
+    const next = await withoutSection(await fs.readFile(modulesFile, "utf8"), name);
+    if (next.empty && !next.text.trim()) await fs.rm(modulesFile, { force: true });
+    else await fs.writeFile(modulesFile, next.text);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await runGit(cwd, ["config", "--remove-section", `submodule.${name}`]);
+
+  // 3. The files. Nothing above depends on these, so a folder another
+  //    program holds open is reported, not left half-removed.
+  const left: string[] = [];
+  for (const dir of [checkout, gitDir]) {
+    if (!dir) continue;
+    try { await fs.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); }
+    catch (error) { left.push(`${dir} (${(error as Error).message})`); }
+  }
+  const where = cwd === root ? "" : ` in ${path.relative(root, cwd).split(path.sep).join("/")}`;
+  if (left.length) throw new AppError("command", `${target} is removed from the repository (staged${where}), but these could not be deleted; close programs using them and delete them by hand: ${left.join("; ")}`);
+  const nested = check.nested.length ? ` with ${check.nested.length} nested submodule(s)` : "";
+  return `Removed submodule ${target}${nested}. The removal is staged${where}; commit it to finish.`;
 }
 
 // ---------------------------------------------------------------------------

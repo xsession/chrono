@@ -240,6 +240,15 @@ nested several levels deep.
   right-click menu can also *Initialize & update* all submodules, or move
   them to their remote branch tips; that menu pulls or pushes every
   submodule, and each row's menu pulls or pushes one.
+- **Remove a submodule** from the SUBMODULES section's or the submodule
+  map's right-click menu (*Remove from repository…*). It unregisters the
+  submodule, removes its folder, its `.gitmodules` entry (the file itself
+  when it was the last one) and its repository data in `.git/modules`, and
+  stages the removal in the parent repository for you to commit; nested
+  submodules go with it. The confirmation lists any work that exists
+  nowhere else (uncommitted or untracked files, commits on no remote,
+  stashes, in it or any nested submodule); then it removes only when you
+  confirm losing that work.
 - **Manifest:** export every submodule's path, URL, commit and branch as JSON
   (copy or download), to record or reproduce a tree's exact state.
 - **Commit through submodules, at any depth.** Staging a submodule from its

@@ -3,7 +3,7 @@ import { compareBy, SORT_LABEL, time, useRefSorts, type SortMode, type SortSecti
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { api } from "../../api";
 import type { BranchRef, FlowType, GitflowConfig, RefGroups, RemoteRecord, StashFile, SubmoduleTree, TagRecord } from "../../types";
-import { submoduleStatus } from "./SubmoduleMap";
+import { askRemoveSubmodule, submoduleStatus } from "./SubmoduleMap";
 import { CleanupDialog, PullRequestDialog } from "./HostingDialogs";
 import type { SettingsTab } from "../settings/RepoSettings";
 import { Icon, type IconName } from "../Icon";
@@ -558,6 +558,11 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
                   { id: "pull", label: "Pull (fast-forward)", icon: "download", disabled: busy || node.state === "uninitialized", onSelect: () => run(`Pull ${node.path}`, async () => { const [result] = await api.submoduleBulk(repositoryPath, "pull", [node.path]); if (result?.status === "failed") throw new Error(result.message); return result?.message; }) },
                   { id: "push", label: "Push", icon: "upload", disabled: busy || node.state === "uninitialized", onSelect: () => run(`Push ${node.path}`, async () => { const [result] = await api.submoduleBulk(repositoryPath, "push", [node.path]); if (result?.status === "failed") throw new Error(result.message); return result?.message; }) },
                   { id: "copy", label: "Copy path", icon: "copy", onSelect: () => copy(node.path) },
+                  { kind: "separator", id: "s-remove" },
+                  { id: "remove", label: "Remove from repository…", icon: "trash", danger: true, disabled: busy || node.state === "conflict", onSelect: async () => {
+                    const force = await askRemoveSubmodule(repositoryPath, node.path);
+                    if (force !== null) await run(`Remove ${node.path}`, () => api.removeSubmodule(repositoryPath, node.path, force));
+                  } },
                 ], node.path)}>
                 {node.children ? <Icon name={isOpen ? "chevronDown" : "chevronRight"} className="gk-sub-twisty" /> : <span className="gk-sub-twisty" />}
                 <i className={`sm-dot sm-tone-${status.tone}`} aria-hidden="true" />
