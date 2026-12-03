@@ -229,9 +229,14 @@ nested several levels deep.
   superproject records (`git submodule update --init --recursive`). Choose
   *Pull and keep local submodules* to fast-forward the parent while preserving
   existing submodule checkouts and staged pointers. With recursive submodules
-  on, Push uses `--recurse-submodules=on-demand`, so submodule commits the
-  pushed commits point to reach their remotes first; *Push with submodules*
-  in the Push menu does this once. The Pull menu and the SUBMODULES section's
+  on, Push first pushes every submodule, deepest first, each to its own
+  upstream, then pushes the parent with `--recurse-submodules=check`, so the
+  commits the parent points to are on a remote before it is published. A
+  submodule on a detached commit that no remote has stops the push before
+  anything is sent. *Push with submodules* in the Push menu does this once,
+  and so does a plain Push when git is configured with
+  `push.recurseSubmodules=on-demand` or `submodule.recurse=true`. Tag pushes
+  and remote deletes never go into submodules. The Pull menu and the SUBMODULES section's
   right-click menu can also *Initialize & update* all submodules, or move
   them to their remote branch tips; that menu pulls or pushes every
   submodule, and each row's menu pulls or pushes one.
