@@ -89,6 +89,38 @@ ok(!recent.files["vendor-lib"], "recent: the submodule itself is not a file");
 ok(recent.commits >= 3 && !recent.capped, "recent: commits counted");
 ok(Object.keys((await landscapeRecent(lib, 30)).files).length >= 1, "recent: works on any repository");
 
+// Flexible windows: an hour to all history, ending now or in the past.
+{
+  const old = path.join(temp, "dated");
+  execFileSync("git", ["init", "-q", "-b", "main", old]);
+  const day = 86400;
+  const stamp = Math.floor(Date.now() / 1000);
+  const commitAt = (file: string, secondsAgo: number) => {
+    write(path.join(old, file), `${file}\n`);
+    git(old, "add", ".");
+    const when = `@${stamp - secondsAgo} +0000`;
+    execFileSync("git", ["-C", old, "commit", "-qm", file], { env: { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } });
+  };
+  commitAt("ancient.txt", 400 * day);
+  commitAt("tenDays.txt", 10 * day);
+  commitAt("twoHours.txt", 2 * 3600);
+  commitAt("fresh.txt", 60);
+  write(path.join(old, "dirty.txt"), "uncommitted\n");
+  const names = (recent: Awaited<ReturnType<typeof landscapeRecent>>) => Object.keys(recent.files).filter((name) => recent.files[name].n > 0).sort();
+  const hour = await landscapeRecent(old, 1 / 24);
+  ok(Math.abs(hour.days - 1 / 24) < 1e-9 && names(hour).join() === "fresh.txt", "window of one hour");
+  ok(names(await landscapeRecent(old, 1)).join() === "fresh.txt,twoHours.txt", "window of one day");
+  ok(!names(await landscapeRecent(old, 365)).includes("ancient.txt"), "a year leaves out older commits");
+  const all = await landscapeRecent(old, 36500);
+  ok(names(all).includes("ancient.txt") && all.days === 36500 && all.until === null, "all history reaches past a year");
+  ok(all.files["dirty.txt"]?.w === 1, "a window ending now marks uncommitted files");
+  const past = await landscapeRecent(old, 30, stamp - 5 * day);
+  ok(names(past).join() === "tenDays.txt" && past.until === stamp - 5 * day && past.now === past.until, "a window ending in the past holds only its commits, ages count from its end");
+  ok(!past.files["dirty.txt"], "a past window shows no uncommitted edits");
+  ok((await landscapeRecent(old, 30, stamp + day)).until === null, "an end in the future means now");
+  ok((await landscapeRecent(old, 0)).days === 90 && (await landscapeRecent(old, 1e9)).days === 36500, "invalid or huge windows are clamped");
+}
+
 // The embedded page: works offline and only talks to its parent.
 const page = fs.readFileSync(path.join(import.meta.dirname, "..", "public", "landscape", "index.html"), "utf8");
 const script = page.slice(page.indexOf("<script>") + 8, page.lastIndexOf("</script>"));
@@ -98,6 +130,7 @@ ok(/e\.source!==parent/.test(script), "the page accepts messages only from Chron
 ok(/toChrono\(\{type:'ready'\}\)/.test(script) && /type==='scan'/.test(script), "ready/scan handshake present");
 ok(/testEntries/.test(script) && /function testStar/.test(script), "test entry points are marked apart from program entry points");
 ok(/type==='recent'/.test(script) && /id="heat"/.test(page) && /id="heatK"/.test(page), "heatmap overlay: switch, strength and recent-changes message");
+ok(/id="heatSlide"/.test(page) && /id="heatNum"/.test(page) && /id="heatUnit"/.test(page) && /id="heatEnd"/.test(page) && /data-w="36500"/.test(page), "heatmap window: slider, presets, exact length and end date");
 new Function(script); checks += 1; // parses
 
 const view = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "components", "gk", "LandscapeView.tsx"), "utf8");

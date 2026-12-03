@@ -498,10 +498,14 @@ around it the way you find your way around a place:
   `tools/` that nothing imports); hollow green stars mark test entry points,
   the test files nothing imports.
 - **Heatmap** (under the map's options) overlays what changed recently: the
-  glow is how recently and how often a file was committed, within the last
-  day, week, month, 3 months or year, and a ring marks uncommitted edits,
-  submodules included. The strength slider sets the glow and dims the rest of
-  the map. It updates live as files change.
+  glow is how recently and how often a file was committed within the time
+  window, and a ring marks uncommitted edits, submodules included. The window
+  is any length from an hour to all history: drag its slider, pick a preset
+  (1h, 1d, 1w, 1m, 3m, 6m, 1y, 5y, all), or type a number of hours, days,
+  weeks, months or years. Set *Ending* to a date to see what was changing
+  back then (uncommitted edits are shown only for windows ending now). The
+  strength slider sets the glow and dims the rest of the map. It updates
+  live as files change.
 - **Explore** a file to see its roads in and out. **Route** gives directions
   between two files along import roads. **Walk** visits the landmarks in a
   fixed order, like a memory palace. **Runtime** overlays a profiler trace

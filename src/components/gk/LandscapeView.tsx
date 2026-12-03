@@ -42,6 +42,15 @@ function heatPrefs(): unknown {
   try { return JSON.parse(localStorage.getItem(HEAT_PREFS) ?? "null"); } catch { return null; }
 }
 
+/** The history to read for the chosen window: at least a year when it ends
+ *  now, so switching between shorter windows needs no new request. */
+function recentRange(prefs: unknown): { days: number; until: number | null } {
+  const value = (prefs ?? {}) as { win?: unknown; end?: unknown };
+  const win = typeof value.win === "number" && value.win > 0 ? Math.min(value.win, 36500) : 30;
+  const until = typeof value.end === "number" && value.end > 0 ? value.end : null;
+  return { days: until === null ? Math.max(365, win) : win, until };
+}
+
 export function LandscapeView({ repositoryPath, onFileAction, liveKey = 0 }: Props) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
@@ -50,6 +59,8 @@ export function LandscapeView({ repositoryPath, onFileAction, liveKey = 0 }: Pro
   const rootRef = useRef<string | null>(null);
   const reposRef = useRef<string[]>([]);
   const recentRef = useRef({ busy: false, again: false });
+  /** The range the heatmap data was last read for ("days|until"). */
+  const rangeRef = useRef("");
   const [scanned, setScanned] = useState(0);
   const actionRef = useRef(onFileAction);
   actionRef.current = onFileAction;
@@ -91,8 +102,11 @@ export function LandscapeView({ repositoryPath, onFileAction, liveKey = 0 }: Pro
       do {
         state.again = false;
         try {
-          const recent = await api.landscapeRecent(repositoryPath);
-          post({ type: "recent", recent, prefs: heatPrefs() });
+          const prefs = heatPrefs();
+          const range = recentRange(prefs);
+          rangeRef.current = `${range.days}|${range.until}`;
+          const recent = await api.landscapeRecent(repositoryPath, range.days, range.until);
+          post({ type: "recent", recent, prefs });
         } catch { /* the heatmap is optional; the map still works */ }
       } while (state.again);
     } finally {
@@ -125,6 +139,9 @@ export function LandscapeView({ repositoryPath, onFileAction, liveKey = 0 }: Pro
       } else if (message.type === "pref" && message.key === "heat") {
         const text = JSON.stringify(message.value);
         if (text.length < 1000) { try { localStorage.setItem(HEAT_PREFS, text); } catch { /* storage full */ } }
+        // A longer window, or one ending at another time, needs other history.
+        const range = recentRange(message.value);
+        if (`${range.days}|${range.until}` !== rangeRef.current) void loadRecent();
       } else if (message.type === "store" && typeof message.key === "string" && message.key.startsWith("codemap:")) {
         // One saved trail (visited files, path walked) per repository root.
         const root = rootRef.current;
@@ -136,7 +153,7 @@ export function LandscapeView({ repositoryPath, onFileAction, liveKey = 0 }: Pro
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [load, post, repositoryPath]);
+  }, [load, loadRecent, post, repositoryPath]);
 
   // Load once the frame is listening, and again when the repository changes.
   useEffect(() => {

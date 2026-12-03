@@ -879,6 +879,8 @@ export type LandscapeRecent = {
   root: string;
   now: number;
   days: number;
+  /** Window end (Unix seconds) when it ends in the past, else null. */
+  until: number | null;
   files: Record<string, { t: number; n: number; w?: 1 }>;
   commits: number;
   capped: boolean;

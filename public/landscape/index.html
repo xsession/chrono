@@ -71,6 +71,10 @@ input[type=search],select{font:16px Overpass,sans-serif;color:var(--ink);backgro
 .chk input{width:22px;height:22px;accent-color:var(--mag)}
 .lbl{display:grid;gap:4px;font-size:14px;color:var(--soft)}
 #heatOpts{display:grid;gap:10px;padding:0 0 4px 32px}#heatOpts[hidden]{display:none}#heatK{width:100%;accent-color:var(--heat)}
+.heatwin{display:grid;gap:6px;font-size:14px;color:var(--soft)}.heatwin b{color:var(--ink);font-weight:700}
+#heatSlide{width:100%;accent-color:var(--heat)}
+.heatchips{display:flex;flex-wrap:wrap;gap:4px}.heatchips button{min-width:34px;min-height:28px;padding:2px 7px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);font:600 12px Overpass,sans-serif;cursor:pointer}.heatchips button.on{border-color:var(--heat);color:var(--heat)}
+.heatrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.heatrow input,.heatrow select{min-height:28px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);font:13px Overpass,sans-serif;padding:2px 6px}.heatrow input[type=number]{width:64px}.heatrow select{width:auto;flex:1;min-width:0;min-height:30px;margin:0}.heatrow button{min-height:28px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--ink);font:600 12px Overpass,sans-serif;padding:2px 8px;cursor:pointer}.heatrow button:disabled{opacity:.45;cursor:default}
 .heatkey{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--soft);margin:0}.heatkey i{flex:1;height:8px;border-radius:4px;background:linear-gradient(90deg,transparent,var(--heatw),var(--heat))}.heatkey b{width:10px;height:10px;border-radius:50%;border:2px solid var(--heat);flex:none}
 .repo{display:flex;gap:8px;align-items:center;width:100%;text-align:left;background:none;border:0;border-radius:8px;padding:7px 8px;color:var(--ink);font:15px Overpass,sans-serif;cursor:pointer;min-height:40px}
 .repo:hover,.repo.on{background:color-mix(in srgb,var(--terr) 12%,transparent)}
@@ -135,7 +139,13 @@ details b{font-weight:800}
    <label class="chk" id="heatRow" hidden><input type="checkbox" id="heat"> Heatmap: what changed recently</label>
    <div id="heatOpts" hidden>
     <label class="lbl">Strength (also dims the rest of the map)<input type="range" id="heatK" min="10" max="100" step="5" value="70" aria-label="Heatmap strength"></label>
-    <label class="lbl">Changed within<select id="heatWin"><option value="1">the last day</option><option value="7">the last week</option><option value="30" selected>the last month</option><option value="90">the last 3 months</option><option value="365">the last year</option></select></label>
+    <div class="heatwin" role="group" aria-labelledby="heatWinText">
+     <span>Changed in <b id="heatWinText">the last month</b></span>
+     <input type="range" id="heatSlide" min="0" max="1000" step="1" aria-label="Heatmap time window, from one hour to all history">
+     <div class="heatchips" id="heatChips"><button type="button" data-w="0.041666667" title="Last hour">1h</button><button type="button" data-w="1" title="Last day">1d</button><button type="button" data-w="7" title="Last week">1w</button><button type="button" data-w="30.4375" title="Last month">1m</button><button type="button" data-w="91.3125" title="Last 3 months">3m</button><button type="button" data-w="182.625" title="Last 6 months">6m</button><button type="button" data-w="365.25" title="Last year">1y</button><button type="button" data-w="1826.25" title="Last 5 years">5y</button><button type="button" data-w="36500" title="All history">all</button></div>
+     <div class="heatrow"><input type="number" id="heatNum" min="1" max="9999" step="1" value="1" aria-label="Window length"><select id="heatUnit" aria-label="Window unit"><option value="0.041666667">hours</option><option value="1">days</option><option value="7">weeks</option><option value="30.4375">months</option><option value="365.25">years</option></select></div>
+     <div class="heatrow"><label for="heatEnd">Ending</label><input type="date" id="heatEnd" aria-label="Window ends on (empty: now)"><button type="button" id="heatEndNow" title="Let the window end now">now</button></div>
+    </div>
     <p class="heatkey"><span>older</span><i></i><span>newer</span><b></b><span>uncommitted</span></p>
     <p class="heatkey" id="heatStat"></p>
    </div>
@@ -662,7 +672,7 @@ $('#terr').addEventListener('change',e=>{terrOn=e.target.checked;if(P){terrainBu
 $('#elev').addEventListener('change',e=>{elev=e.target.value;if(P){terrainBuild();paintTerrain();req()}});
 
 /* ---------- recent-changes heatmap (Chrono sends git history per file) ---------- */
-let REC=null,heatOn=true,heatK=.7,heatWin=30,heatPrefsRead=false; // the heatmap is on until the user turns it off
+let REC=null,heatOn=true,heatK=.7,heatWin=30.4375,heatEnd=null,heatPrefsRead=false; // the heatmap is on until the user turns it off
 const HEATC={light:{hot:[214,30,30],warm:[245,160,0],wash:'240,241,236'},dark:{hot:[255,70,70],warm:[255,200,60],wash:'8,18,24'}};
 const heatPal=()=>isDark()?HEATC.dark:HEATC.light;
 const heatCol=()=>{const p=heatPal();return v=>mix(p.warm,p.hot,v).map(c=>c|0).join(',')};
@@ -676,8 +686,8 @@ function heatBuild(){
   if(r.w){v=1;wip++}
   else if(r.t){const age=Math.max(0,(REC.now-r.t)/86400);if(age<=heatWin){const fresh=Math.exp(-2.3*age/heatWin),often=Math.log2(1+r.n)/Math.log2(1+nmax);v=Math.max(.12,fresh*(.6+.4*often))}}
   if(v){P.heat[f.id]=v;hot++}}
- const win=$('#heatWin').selectedOptions[0].textContent;
- $('#heatStat').textContent=`${hot.toLocaleString()} file${hot===1?'':'s'} changed within ${win}${wip?`, ${wip} uncommitted`:''}${REC.capped?' (newest commits only)':''}.`;
+ const pending=(REC.until||null)!==heatEnd||(heatEnd===null?heatWin>REC.days+1e-6:Math.abs(heatWin-REC.days)>1e-6);
+ $('#heatStat').textContent=pending?'Reading the history for this window…':`${hot.toLocaleString()} file${hot===1?'':'s'} changed in ${winPhrase(heatWin,heatEnd)}${wip?`, ${wip} uncommitted`:''}${REC.capped?' (newest commits only)':''}.`;
 }
 function drawHeat(s){
  /* Dim the land so the glow reads; the slider sets both. */
@@ -695,17 +705,42 @@ function drawHeatScreen(T,vis,on){
  if(top.length<=60)top.sort((a,b)=>b[0]-a[0]).slice(0,12).forEach(([v,f,x,y])=>label(f.name,x+9,y+4,`700 12px ${FF}`,C.ink));
 }
 function heatLine(f){
- if(!REC)return'';const r=REC.files[f.path];
- if(!r)return`<div class="meta" style="color:var(--soft)">No commits in the last ${REC.days} days.</div>`;
- const bits=[];if(r.w)bits.push('<b>uncommitted edits</b>');if(r.t)bits.push(`last committed ${ago(REC.now-r.t)}`);if(r.n)bits.push(`${r.n} commit${r.n===1?'':'s'} in the last ${REC.days} days`);
+ if(!REC)return'';const r=REC.files[f.path],span=winPhrase(REC.days,REC.until||null);
+ if(!r)return`<div class="meta" style="color:var(--soft)">No commits in ${span}.</div>`;
+ const bits=[];if(r.w)bits.push('<b>uncommitted edits</b>');if(r.t)bits.push(REC.until?`last committed ${new Date(r.t*1000).toLocaleDateString()}`:`last committed ${ago(REC.now-r.t)}`);if(r.n)bits.push(`${r.n} commit${r.n===1?'':'s'} in ${span}`);
  return`<div class="meta" style="color:var(--heat);font-weight:600">Changes: ${bits.join(' · ')}</div>`;
 }
-const heatPref=()=>toChrono({type:'pref',key:'heat',value:{on:heatOn,k:heatK,win:heatWin}});
-function heatApply(){$('#heatOpts').hidden=!heatOn;heatBuild();renderSel();req()}
+/* Time window: any length from an hour to all history, ending now or on a chosen day. */
+const WMIN=1/24,WALL=36500,UNITS=[[365.25,'year'],[30.4375,'month'],[7,'week'],[1,'day'],[1/24,'hour']];
+const fmtN=n=>String(+n.toFixed(n<10&&n%1?1:0));
+/* Biggest unit that states the window as a whole (or one-decimal) number. */
+function winUnit(d){for(const[u,name]of UNITS){const n=d/u,r=u===365.25?Math.round(n*2)/2:Math.round(n);if(r>=1&&Math.abs(n-r)<1e-3*Math.max(1,n))return[r,u,name]}return[Math.max(1,Math.round(d*24)),1/24,'hour']}
+function winDur(d){if(d>=WALL)return null;const[n,,name]=winUnit(d);return n===1?name:`${fmtN(n)} ${name}s`}
+const endDate=e=>new Date(e*1000).toLocaleDateString();
+function winPhrase(d,e){const dur=winDur(d);if(!dur)return e?`all history up to ${endDate(e)}`:'all history';return e?`the ${dur} up to ${endDate(e)}`:`the last ${dur}`}
+const toSlide=d=>Math.round(1000*Math.log(Math.min(WALL,Math.max(WMIN,d))/WMIN)/Math.log(WALL/WMIN));
+/* Slider positions snap to a round number of the unit they fall in. */
+function fromSlide(t){if(t>=1000)return WALL;const d=WMIN*Math.pow(WALL/WMIN,t/1000),u=d>=365.25?365.25:d>=30.4375?30.4375:d>=14?7:d>=1?1:1/24,n=d/u;return(u===365.25&&n<10?Math.round(n*2)/2:Math.round(n))*u}
+function heatShow(){
+ $('#heatWinText').textContent=winPhrase(heatWin,heatEnd);$('#heatSlide').value=toSlide(heatWin);
+ document.querySelectorAll('#heatChips button').forEach(b=>b.classList.toggle('on',Math.abs(+b.dataset.w-heatWin)<1e-6));
+ const all=heatWin>=WALL,[n,u]=all?[1,365.25]:winUnit(heatWin);$('#heatNum').disabled=all;$('#heatUnit').disabled=all;
+ if(document.activeElement!==$('#heatNum'))$('#heatNum').value=fmtN(n);for(const o of $('#heatUnit').options){o.selected=Math.abs(+o.value-u)<1e-6;const name=UNITS.find(([v])=>Math.abs(v-+o.value)<1e-6)[1];o.textContent=n===1?name:name+'s'}
+ const end=heatEnd?new Date(heatEnd*1000):null;$('#heatEnd').value=end?`${end.getFullYear()}-${String(end.getMonth()+1).padStart(2,'0')}-${String(end.getDate()).padStart(2,'0')}`:'';$('#heatEndNow').disabled=!heatEnd;
+}
+const heatPref=()=>toChrono({type:'pref',key:'heat',value:{on:heatOn,k:heatK,win:heatWin,end:heatEnd}});
+function heatApply(){$('#heatOpts').hidden=!heatOn;heatShow();heatBuild();renderSel();req()}
+function setWin(d,save){heatWin=Math.min(WALL,Math.max(WMIN,d));heatApply();if(save)heatPref()}
 $('#heat').addEventListener('change',e=>{heatOn=e.target.checked;heatApply();heatPref()});
 $('#heatK').addEventListener('input',e=>{heatK=e.target.value/100;req()});
 $('#heatK').addEventListener('change',heatPref);
-$('#heatWin').addEventListener('change',e=>{heatWin=+e.target.value;heatApply();heatPref()});
+$('#heatSlide').addEventListener('input',e=>setWin(fromSlide(+e.target.value),false));
+$('#heatSlide').addEventListener('change',heatPref);
+$('#heatChips').addEventListener('click',e=>{const b=e.target.closest('button');if(b)setWin(+b.dataset.w,true)});
+const numWin=()=>{const n=+$('#heatNum').value;if(n>0)setWin(n*+$('#heatUnit').value,true)};
+$('#heatNum').addEventListener('change',numWin);$('#heatUnit').addEventListener('change',numWin);
+$('#heatEnd').addEventListener('change',e=>{const v=e.target.value;let end=null;if(v){const t=new Date(`${v}T23:59:59`).getTime()/1000;if(t<Date.now()/1000)end=Math.floor(t)}heatEnd=end;heatApply();heatPref()});
+$('#heatEndNow').addEventListener('click',()=>{heatEnd=null;heatApply();heatPref()});
 
 /* ---------- runtime ---------- */
 let RT=null,rtT=-1,rtPlay=false,rtLast=0,rtDrawn=0,rtPanel=0,rtCv=null,rtRaf=0,rtHeat=null,rtKey='';
@@ -1011,8 +1046,8 @@ if(EMBED){
   else if(d.type==='error'){toast(String(d.text||'Could not read the repository.'),true)}
   else if(d.type==='scan'&&d.scan&&Array.isArray(d.scan.files)){const sc0=d.scan;if(!sc0.files.length){toast('No source files found in this repository.',true);return}memStore.clear();if(d.saved)memStore.set('codemap:'+sc0.name,d.saved);setMode('explore');build(sc0.name,sc0.files,sc0.cut||0,false,null,d.note||'',sc0.repos);toast(`Mapped ${sc0.files.length.toLocaleString()} files. Tap a hill to stand on it.`)}
   else if(d.type==='recent'&&d.recent&&d.recent.files){REC=d.recent;$('#heatRow').hidden=false;
-   const pr=d.prefs;if(pr&&!heatPrefsRead){heatOn=!!pr.on;heatK=Math.min(1,Math.max(.1,+pr.k||.7));if([1,7,30,90,365].includes(+pr.win))heatWin=+pr.win;$('#heat').checked=heatOn;$('#heatK').value=Math.round(heatK*100);$('#heatWin').value=String(heatWin)}
-   heatPrefsRead=true;$('#heat').checked=heatOn;$('#heatOpts').hidden=!heatOn;heatBuild();renderSel();req()}
+   const pr=d.prefs;if(pr&&!heatPrefsRead){heatOn=!!pr.on;heatK=Math.min(1,Math.max(.1,+pr.k||.7));const w=+pr.win;if(w>0)heatWin=Math.min(WALL,Math.max(WMIN,w===30?30.4375:w===90?91.3125:w===365?365.25:w));heatEnd=+pr.end>0?+pr.end:null;$('#heat').checked=heatOn;$('#heatK').value=Math.round(heatK*100)}
+   heatPrefsRead=true;$('#heat').checked=heatOn;heatApply()}
   else if(d.type==='goto'&&P){const f=P.byPath.get(d.path);if(f)goTo(f)}
  });
  toChrono({type:'ready'});

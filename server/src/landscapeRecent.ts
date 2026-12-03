@@ -21,21 +21,30 @@ export interface LandscapeRecent {
   /** Server time, Unix seconds, so ages don't depend on the client's clock. */
   now: number;
   days: number;
+  /** End of the window (Unix seconds) when it ends in the past, else null.
+   *  `now` is then this time, so ages count back from the window's end. */
+  until: number | null;
   files: Record<string, RecentFile>;
   /** Commits read; `capped` when the window held more than MAX_COMMITS. */
   commits: number;
   capped: boolean;
 }
 
-const MAX_DAYS = 365;
+/** Any window from one hour to all history (100 years). */
+const MIN_DAYS = 1 / 24;
+const MAX_DAYS = 36500;
 const MAX_COMMITS = 4000;   // per repository; enough for a year of most projects
+const MAX_COMMITS_LONG = 20000; // for windows longer than a year
 const MAX_DEPTH = 4;        // nested submodules
 
 const CONTROL = String.fromCharCode(1);
 
-async function commitsIn(dir: string, prefix: string, days: number, files: Record<string, RecentFile>): Promise<{ count: number; capped: boolean }> {
+type Range = { since: number; until: number | null; cap: number };
+const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+
+async function commitsIn(dir: string, prefix: string, range: Range, files: Record<string, RecentFile>): Promise<{ count: number; capped: boolean }> {
   const log = await runGit(dir, [
-    "log", "--no-merges", "--no-renames", `--since=${days}.days.ago`, `-n${MAX_COMMITS}`,
+    "log", "--no-merges", "--no-renames", `--since=${iso(range.since)}`, ...(range.until !== null ? [`--until=${iso(range.until)}`] : []), `-n${range.cap}`,
     `--format=${CONTROL}%ct`, "--name-only", "-z",
   ]);
   if (log.code !== 0) return { count: 0, capped: false }; // e.g. no commits yet
@@ -59,7 +68,7 @@ async function commitsIn(dir: string, prefix: string, days: number, files: Recor
     entry.n += 1;
     if (time > entry.t) entry.t = time;
   }
-  return { count, capped: count >= MAX_COMMITS };
+  return { count, capped: count >= range.cap };
 }
 
 async function uncommittedIn(dir: string, prefix: string, files: Record<string, RecentFile>): Promise<string[]> {
@@ -83,14 +92,20 @@ async function uncommittedIn(dir: string, prefix: string, files: Record<string, 
     .filter((sub): sub is string => Boolean(sub));
 }
 
-export async function landscapeRecent(inputPath: string, days = 90): Promise<LandscapeRecent> {
+/** Recent changes per file in a window of `days` (an hour to 100 years)
+ *  ending now, or ending at `until` (Unix seconds). Uncommitted edits are
+ *  marked only for windows that end now. */
+export async function landscapeRecent(inputPath: string, days = 90, until: number | null = null): Promise<LandscapeRecent> {
   const root = await repositoryRoot(inputPath);
-  const window = Math.max(1, Math.min(MAX_DAYS, Math.round(days) || 90));
+  const window = Math.max(MIN_DAYS, Math.min(MAX_DAYS, Number.isFinite(days) && days > 0 ? days : 90));
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const end = until !== null && Number.isFinite(until) && until < nowSeconds ? Math.floor(until) : null;
+  const range: Range = { since: (end ?? nowSeconds) - Math.round(window * 86400), until: end, cap: window > 366 ? MAX_COMMITS_LONG : MAX_COMMITS };
   const files: Record<string, RecentFile> = {};
   let commits = 0;
   let capped = false;
   const visit = async (dir: string, prefix: string, depth: number) => {
-    const [log, subs] = await Promise.all([commitsIn(dir, prefix, window, files), uncommittedIn(dir, prefix, files)]);
+    const [log, subs] = await Promise.all([commitsIn(dir, prefix, range, files), uncommittedIn(dir, prefix, end === null ? files : {})]);
     commits += log.count;
     capped ||= log.capped;
     // The superproject's log names a submodule as one path; its files come next.
@@ -99,5 +114,5 @@ export async function landscapeRecent(inputPath: string, days = 90): Promise<Lan
     await Promise.all(subs.map((sub) => visit(path.join(dir, sub), `${prefix}${sub}/`, depth + 1)));
   };
   await visit(root, "", 0);
-  return { root, now: Math.floor(Date.now() / 1000), days: window, files, commits, capped };
+  return { root, now: end ?? nowSeconds, days: window, until: end, files, commits, capped };
 }

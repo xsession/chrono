@@ -502,7 +502,7 @@ const routes: Record<string, Handler> = {
   // Codebase landscape map: one record per source file (imports, symbols, size).
   landscape_scan: (body) => landscapeScan(bodyPath(body), body.force === true),
   // Heatmap overlay: last commit, commit count and uncommitted edits per file.
-  landscape_recent: (body) => landscapeRecent(bodyPath(body), typeof body.days === "number" ? body.days : 90),
+  landscape_recent: (body) => landscapeRecent(bodyPath(body), typeof body.days === "number" ? body.days : 90, typeof body.until === "number" ? body.until : null),
   // Long-poll: resolves when the repository changes after version `since`.
   repository_wait_change: (body) => waitForChange(bodyPath(body), typeof body.since === "number" ? body.since : -1, currentRequestSignal(), typeof body.timeoutMs === "number" ? body.timeoutMs : undefined),
   superproject_chain: (body) => submodules.superprojectChain(bodyPath(body)),
