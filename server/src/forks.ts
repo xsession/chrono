@@ -253,7 +253,9 @@ export async function syncFork(inputPath: string, relative = "", options: { push
       result.message = `created ${base} from ${upstream.name}`;
     }
     if (options.push && origin) {
-      const push = await runGit(dir, ["push", origin.name, `refs/heads/${base}:refs/heads/${base}`]);
+      // The upstream's submodule commits are on the upstream's remotes; never
+      // hand this refspec to submodules (push.recurseSubmodules, issue #21).
+      const push = await runGit(dir, ["push", "--recurse-submodules=no", origin.name, `refs/heads/${base}:refs/heads/${base}`]);
       if (push.code !== 0) { result.message += `; push to ${origin.name} failed: ${(push.stderr || push.stdout).trim().split("\n").pop()}`; return result; }
       result.pushed = true;
       result.message += `; pushed to ${origin.name}`;

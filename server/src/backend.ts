@@ -64,6 +64,8 @@ export interface BranchRecord {
   current: boolean;
   remote: boolean;
   upstream: string | null;
+  /** Committer date of the tip (ISO), for sorting by date. */
+  date: string;
 }
 
 export interface RemoteRecord {
@@ -289,20 +291,21 @@ async function describeSubmodules(root: string, changes: FileChange[], depth: nu
 export async function repositoryBranches(inputPath: string): Promise<BranchRecord[]> {
   const result = await checkedStdout(inputPath, [
     "for-each-ref",
-    "--format=%(refname:short)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%(refname)%1e",
+    "--format=%(refname:short)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%(refname)%1f%(committerdate:iso-strict)%1e",
     "refs/heads",
     "refs/remotes",
   ]);
   const branches: BranchRecord[] = [];
   for (const chunk of result.split("\u001e")) {
     const fields = chunk.trim().split("\u001f");
-    if (fields.length !== 5) continue;
+    if (fields.length !== 6) continue;
     branches.push({
       name: fields[0],
       target: fields[1],
       current: fields[2] === "*",
       remote: fields[4].startsWith("refs/remotes/"),
       upstream: fields[3].length > 0 ? fields[3] : null,
+      date: fields[5],
     });
   }
   return branches;

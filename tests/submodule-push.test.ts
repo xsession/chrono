@@ -52,5 +52,22 @@ const before = git(path.join(temp, "top.git"), "rev-parse", "embeddyn-power-elec
 await assert.rejects(() => push(top, { recurseSubmodules: true }), /lib\/leaf|not be found on any remote|detached/); checks += 1; console.log("  ok  an unpushable submodule commit stops the push and names the submodule");
 eq(git(path.join(temp, "top.git"), "rev-parse", "embeddyn-power-electronics-light-curtain"), before, "the parent branch is not pushed then");
 
+// The same with push.recurseSubmodules=on-demand configured and a plain Push
+// (no "with submodules"): git would hand the refspec to the submodules.
+git(leaf, "switch", "-q", "main"); git(leaf, "reset", "-q", "--hard", "origin/main");
+git(mid, "reset", "-q", "--hard", "origin/main"); git(mid, "submodule", "update", "-q", "--", "lib/leaf");
+git(top, "reset", "-q", "--hard", "origin/embeddyn-power-electronics-light-curtain");
+git(top, "config", "push.recurseSubmodules", "on-demand");
+fs.writeFileSync(path.join(mid, "m.txt"), "mid work"); git(mid, "add", "m.txt"); git(mid, "commit", "-qm", "mid work");
+git(top, "add", "externals/mid"); git(top, "commit", "-qm", "bump mid once more");
+await push(top, {});
+eq([git(path.join(temp, "mid.git"), "rev-parse", "main"), git(path.join(temp, "top.git"), "rev-parse", "embeddyn-power-electronics-light-curtain")], [git(mid, "rev-parse", "HEAD"), git(top, "rev-parse", "HEAD")], "a configured on-demand push works on a branch the submodules lack");
+const { tagAction } = await import("../server/src/gkOps.ts");
+git(top, "tag", "v-test");
+await tagAction(top, "push", "v-test", "origin");
+eq(git(path.join(temp, "top.git"), "rev-parse", "v-test"), git(top, "rev-parse", "v-test"), "and tag pushes are not handed to the submodules");
+await tagAction(top, "delete_remote", "v-test", "origin");
+eq(execFileSync("git", ["-C", path.join(temp, "top.git"), "tag", "-l", "v-test"], { encoding: "utf8" }).trim(), "", "nor remote deletions");
+
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(`submodule push: ${checks} checks passed`);

@@ -312,6 +312,20 @@ function safeName(value: string, what: string): string {
   return name;
 }
 
+/** What a plain `git push` does with submodules here: push.recurseSubmodules,
+ *  else submodule.recurse=true, which git reads as on-demand. */
+export async function configuredPushRecurse(root: string): Promise<"no" | "check" | "on-demand" | "only"> {
+  const push = (await runGit(root, ["config", "--get", "push.recurseSubmodules"])).stdout.trim().toLowerCase();
+  if (push === "on-demand" || push === "only" || push === "check") return push;
+  if (push) return "no";
+  return (await runGit(root, ["config", "--bool", "--get", "submodule.recurse"])).stdout.trim() === "true" ? "on-demand" : "no";
+}
+
+/** For pushes that never involve submodules (tags, deletions): with
+ *  push.recurseSubmodules=on-demand configured, git would hand their refspec
+ *  to every submodule too and fail like issue #21. */
+export const NO_SUBMODULE_PUSH = "--recurse-submodules=no";
+
 export async function push(inputPath: string, options: PushOptions): Promise<CommandResult> {
   const root = await repositoryRoot(inputPath);
   const branch = options.branch ? safeName(options.branch, "branch") : (await checkedStdout(root, ["branch", "--show-current"])).trim();
@@ -327,6 +341,9 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
       remote = remotes.includes("origin") ? "origin" : remotes[0];
     }
   }
+  // A configured push.recurseSubmodules=on-demand (or submodule.recurse)
+  // gets the same safe handling as Push with submodules (issue #21).
+  const recurse = options.recurseSubmodules === true || ["on-demand", "only"].includes(await configuredPushRecurse(root));
   const args = ["push"];
   if (options.force) args.push("--force-with-lease");
   if (options.setUpstream || !hasUpstream) args.push("--set-upstream");
@@ -335,10 +352,10 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   // submodule, which fails where the submodule has no such branch (issue
   // #21). So the submodules are pushed first, each to its own upstream, and
   // git only checks that the commits the parent points to are on a remote.
-  if (options.recurseSubmodules) args.push("--recurse-submodules=check");
+  if (recurse) args.push("--recurse-submodules=check"); // otherwise the user's own setting (no or check) applies
   if (options.streamId) args.push("--progress");
   args.push(remote, `refs/heads/${branch}:refs/heads/${hasUpstream && !options.remote ? upstream.stdout.trim().slice(remote.length + 1) : branch}`);
-  if (!options.recurseSubmodules) return streamed(root, args, options.streamId);
+  if (!recurse) return streamed(root, args, options.streamId);
   const log = (text: string) => { if (options.streamId) appendStream(options.streamId, `${text}\n`); };
   try {
     const stranded = await unpublishedDetached(root);
@@ -478,7 +495,7 @@ export async function branchAction(inputPath: string, request: BranchActionReque
       // branch arrives as "origin/feature"
       const slash = branch.indexOf("/");
       if (slash <= 0) throw invalidError("remote branch must look like remote/name");
-      return checked(root, ["push", branch.slice(0, slash), "--delete", branch.slice(slash + 1)]);
+      return checked(root, ["push", NO_SUBMODULE_PUSH, branch.slice(0, slash), "--delete", branch.slice(slash + 1)]);
     }
     case "merge_into_current":
       if (branch === current) throw invalidError("cannot merge a branch into itself");
@@ -528,18 +545,18 @@ export type TagAction = "push" | "delete_remote" | "push_all" | "force_push" | "
 export async function tagAction(inputPath: string, action: TagAction, name: string, remote: string | null, options: { expect?: string | null } = {}): Promise<CommandResult> {
   const root = await repositoryRoot(inputPath);
   const target = remote ? safeName(remote, "remote") : "origin";
-  if (action === "push_all") return checked(root, ["push", target, "--tags"]);
-  if (action === "force_push_all") return checked(root, ["push", "--force", target, "--tags"]);
+  if (action === "push_all") return checked(root, ["push", NO_SUBMODULE_PUSH, target, "--tags"]);
+  if (action === "force_push_all") return checked(root, ["push", NO_SUBMODULE_PUSH, "--force", target, "--tags"]);
   if (action === "fetch_force") return checked(root, ["fetch", target, "--tags", "--force"]);
   const tag = safeName(name, "tag");
   const ref = `refs/tags/${tag}`;
-  if (action === "push") return checked(root, ["push", target, ref]);
-  if (action === "delete_remote") return checked(root, ["push", target, "--delete", ref]);
+  if (action === "push") return checked(root, ["push", NO_SUBMODULE_PUSH, target, ref]);
+  if (action === "delete_remote") return checked(root, ["push", NO_SUBMODULE_PUSH, target, "--delete", ref]);
   if (action === "force_push") {
     const expect = options.expect;
-    if (expect === undefined || expect === null) return checked(root, ["push", target, `+${ref}:${ref}`]);
+    if (expect === undefined || expect === null) return checked(root, ["push", NO_SUBMODULE_PUSH, target, `+${ref}:${ref}`]);
     if (expect !== "" && !/^[0-9a-f]{40,64}$/.test(expect)) throw invalidError("invalid expected object id");
-    return checked(root, ["push", `--force-with-lease=${ref}:${expect}`, target, `${ref}:${ref}`]);
+    return checked(root, ["push", NO_SUBMODULE_PUSH, `--force-with-lease=${ref}:${expect}`, target, `${ref}:${ref}`]);
   }
   throw invalidError("unknown tag action");
 }

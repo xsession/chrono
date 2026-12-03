@@ -4206,3 +4206,9 @@ button.ux-refs-row:disabled { opacity: .55; cursor: default; }
 .ux-merge-result-lines .origin-edited { background: rgba(214, 170, 72, .14); }
 .ux-merge-result-lines .origin-conflict { background: rgba(192, 88, 74, .16); }
 .ux-merge-result-lines .origin-marker { background: rgba(192, 88, 74, .3); color: #f3b4aa; }
+/* Sort pickers in the References and Branches views (refSort.ts) */
+.ux-refs-section-row { display: flex; align-items: center; gap: 4px; }
+.ux-refs-section-row .ux-refs-section { flex: 1; min-width: 0; }
+.ux-refs-sort { flex: none; max-width: 118px; padding: 1px 4px; font-size: 10.5px; background: transparent; color: var(--ux-text-3, #8b95a3); border: 1px solid transparent; border-radius: 4px; }
+.ux-refs-sort:hover, .ux-refs-sort:focus { border-color: var(--ux-border, #3a3d45); color: var(--ux-text-2, #c4cbd5); }
+.ux-reference-group > header .ux-refs-sort { margin-left: auto; }

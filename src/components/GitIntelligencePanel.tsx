@@ -1,4 +1,5 @@
 import { RepoTreemap } from "./RepoTreemap";
+import { WrapToggle } from "./WrapToggle";
 import { useEffect, useMemo, useState } from "react";
 import type { ChangeEvent } from "react";
 import type { ActivityDay, BlameResult, BranchRecord, CommitRecord, ContributorRecord, PullRequestRecord, RangeDiffEntry, RangeDiffResult, RefComparison, RemoteRecord, RepositoryHealth } from "../types";
@@ -441,6 +442,7 @@ export function GitIntelligencePanel({ repositoryPath, branches, onOpenCommit }:
             <label><span>Revision</span><input value={blameRevision} onChange={(event) => setBlameRevision(event.target.value)} placeholder="working tree" /></label>
             <label className="ux-check-row"><input type="checkbox" checked={ignoreWhitespace} onChange={(event) => setIgnoreWhitespace(event.target.checked)} />Ignore whitespace</label>
             <label className="ux-check-row"><input type="checkbox" checked={heatmap} onChange={(event) => setHeatmap(event.target.checked)} />Age heatmap (green=new → purple=old)</label>
+            <WrapToggle compact={false} />
             <button className="ux-primary-button" disabled={busy || !blamePath.trim()} onClick={() => void loadBlame()}>Blame</button>
           </div>
           {blame ? <div className={`ux-blame-table${heatmap ? " is-heatmap" : ""}`} role="table" aria-label={`Blame for ${blame.file}`}>

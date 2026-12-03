@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { SORT_LABEL, sortRefs, useRefSorts, type SortMode, type SortSection } from "../refSort";
 import type { ChangeEvent } from "react";
 import type { BranchRecord, CommandResult, TagRecord } from "../types";
 import { api } from "../api";
@@ -47,8 +48,15 @@ export function BranchPanel({ branches, repositoryPath, headSha, onCheckout, onC
     return needle ? branches.filter((branch) => branch.name.toLowerCase().includes(needle)) : branches;
   }, [branches, query]);
 
-  const local = filtered.filter((branch) => !branch.remote);
-  const remote = filtered.filter((branch) => branch.remote);
+  const { sorts, setSort } = useRefSorts();
+  const local = sortRefs(sorts.local, filtered.filter((branch) => !branch.remote));
+  const remote = sortRefs(sorts.remote, filtered.filter((branch) => branch.remote));
+  const sortedTags = sortRefs(sorts.tags, tags);
+  const sortPicker = (section: SortSection, label: string) => (
+    <select className="ux-refs-sort" value={sorts[section]} aria-label={`Sort ${label}`} title={`Sort ${label}`} onChange={(event) => setSort(section, event.target.value as SortMode)}>
+      {(Object.keys(SORT_LABEL) as SortMode[]).map((mode) => <option key={mode} value={mode}>{SORT_LABEL[mode]}</option>)}
+    </select>
+  );
 
   const checkout = async (branch: string) => {
     setBusyBranch(branch);
@@ -121,7 +129,7 @@ export function BranchPanel({ branches, repositoryPath, headSha, onCheckout, onC
 
       <div className="ux-reference-columns">
         <section className="ux-reference-group">
-          <header><strong>Local</strong><span>{local.length}</span></header>
+          <header><strong>Local</strong><span>{local.length}</span>{sortPicker("local", "local branches")}</header>
           <div>
             {local.map((branch) => (
               confirmDelete?.name === branch.name ? (
@@ -165,7 +173,7 @@ export function BranchPanel({ branches, repositoryPath, headSha, onCheckout, onC
 
         <div>
           <section className="ux-reference-group">
-            <header><strong>Remote</strong><span>{remote.length}</span></header>
+            <header><strong>Remote</strong><span>{remote.length}</span>{sortPicker("remote", "remote branches")}</header>
             <div>
               {remote.map((branch) => (
                 <div key={branch.name} className="ux-reference-row is-readonly">
@@ -179,7 +187,7 @@ export function BranchPanel({ branches, repositoryPath, headSha, onCheckout, onC
           </section>
 
           <section className="ux-reference-group">
-            <header><strong>Tags</strong><span>{tags.length}</span></header>
+            <header><strong>Tags</strong><span>{tags.length}</span>{sortPicker("tags", "tags")}</header>
             <div className="ux-tag-create">
               <div className="ux-inline-form">
                 <input value={tagName} onChange={(event) => setTagName(event.target.value)} placeholder="v1.2.0" aria-label="New tag name" />
@@ -190,7 +198,7 @@ export function BranchPanel({ branches, repositoryPath, headSha, onCheckout, onC
               <label className="ux-check-row"><input type="checkbox" checked={annotated} onChange={(event) => setAnnotated(event.target.checked)} /> Annotated tag (with message & author)</label>
             </div>
             <div>
-              {tags.map((tag) => (
+              {sortedTags.map((tag) => (
                 <div key={tag.name} className="ux-reference-row">
                   <Icon name="branch" />
                   <span className="ux-reference-name"><strong>{tag.name}{tag.annotated ? " •" : ""}</strong><small>{tag.tagger ? `${tag.tagger} · ${tag.date}` : tag.date}{tag.message ? ` · ${tag.message}` : ""}</small></span>

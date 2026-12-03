@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { DiffText } from "./DiffText";
+import { hunkSpans } from "../mergeView";
 import type { CommitDiffHunk, WorkingTreeDiff } from "../types";
 import { api } from "../api";
 import { Icon } from "./Icon";
@@ -11,12 +13,13 @@ type Props = {
 };
 
 function HunkBody({ hunk }: { hunk: CommitDiffHunk }) {
+  const spans = hunkSpans(hunk.lines);
   return <div className="ux-commit-diff-body">
     {hunk.lines.map((line, lineIndex) => <div key={lineIndex} className={`ux-diff-line ux-diff-line--${line.kind}`}>
       <span className="ux-diff-no ux-diff-no--old">{line.kind === "del" || line.kind === "ctx" ? line.number : ""}</span>
       <span className="ux-diff-no ux-diff-no--new">{line.kind === "add" || line.kind === "ctx" ? line.number : ""}</span>
       <span className="ux-diff-mark">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
-      <code>{line.text}</code>
+      <DiffText text={line.text} span={spans[lineIndex]} />
     </div>)}
   </div>;
 }

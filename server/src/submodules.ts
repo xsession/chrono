@@ -434,13 +434,14 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
             if (upstream.code === 0) {
               const ahead = Number((await runGit(absolute, ["rev-list", "--count", "@{upstream}..HEAD"])).stdout.trim()) || 0;
               if (!ahead) return done("skipped", `nothing to push on ${name}`);
-              const output = await runGit(absolute, ["push"]);
+              // Nested submodules were pushed first (deepest first); only check them.
+              const output = await runGit(absolute, ["push", "--recurse-submodules=check"]);
               return output.code === 0 ? done("ok", `pushed ${ahead} commit${ahead === 1 ? "" : "s"} to ${upstream.stdout.trim()}`) : done("failed", firstLine(output.stderr));
             }
             const remotes = (await runGit(absolute, ["remote"])).stdout.split("\n").map((line) => line.trim()).filter(Boolean);
             const remote = remotes.includes("origin") ? "origin" : remotes[0];
             if (!remote) return done("skipped", "no remote");
-            const output = await runGit(absolute, ["push", "--set-upstream", remote, `refs/heads/${name}:refs/heads/${name}`]);
+            const output = await runGit(absolute, ["push", "--recurse-submodules=check", "--set-upstream", remote, `refs/heads/${name}:refs/heads/${name}`]);
             return output.code === 0 ? done("ok", `pushed ${name} to ${remote} and set upstream`) : done("failed", firstLine(output.stderr));
           }
           case "attach": {

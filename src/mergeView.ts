@@ -151,3 +151,29 @@ export function resultOrigins(base: string[], current: string[], incoming: strin
     return fromBase.has(index) ? "base" : "edited";
   });
 }
+
+/** Changed characters for the lines of a unified-diff hunk: in each run of
+ *  removed lines followed by added lines, the i-th removed line is paired
+ *  with the i-th added one. Pairs with little in common get no span (the
+ *  whole line is the change). */
+export function hunkSpans(lines: Array<{ kind: "add" | "del" | "ctx"; text: string }>): Array<Span | null> {
+  const spans: Array<Span | null> = lines.map(() => null);
+  for (let index = 0; index < lines.length;) {
+    if (lines[index].kind !== "del") { index++; continue; }
+    const deleted: number[] = [];
+    while (index < lines.length && lines[index].kind === "del") deleted.push(index++);
+    const added: number[] = [];
+    while (index < lines.length && lines[index].kind === "add") added.push(index++);
+    for (let pair = 0; pair < Math.min(deleted.length, added.length); pair++) {
+      const before = lines[deleted[pair]].text;
+      const after = lines[added[pair]].text;
+      const inAfter = changedSpan(before, after);
+      const inBefore = changedSpan(after, before);
+      const common = after.length - (inAfter ? inAfter.to - inAfter.from : 0);
+      if (common < Math.min(before.length, after.length) * 0.3) continue;
+      spans[added[pair]] = inAfter;
+      spans[deleted[pair]] = inBefore;
+    }
+  }
+  return spans;
+}

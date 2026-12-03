@@ -9,6 +9,7 @@ import { notifyIfHidden } from "../../notify";
 import { plural } from "../../plural";
 import { aiSourceLabel } from "../../aiSource";
 import { applyPrExtras, GithubPrExtras, type PrExtras } from "./GithubDialogs";
+import { ImageTextarea } from "./ImageTextarea";
 
 const errorText = (error: unknown) => String(error).replace(/^Error: /, "");
 
@@ -115,7 +116,9 @@ export function PullRequestDialog({ repositoryPath, head, defaultBase, remotes, 
         <label className="gk-dialog-field"><span>Title</span><input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
         {provider === "github" && host && <GithubPrExtras repositoryPath={repositoryPath} remote={remote} value={extras} onChange={setExtras} />}
         <div className="tg-message-head"><strong>Description</strong><button type="button" className="ux-button compact" disabled={generating} onClick={() => void generate()}>{generating ? "Generating…" : "✨ Generate"}</button></div>
-        <textarea className="tg-message" rows={10} value={description} onChange={(event) => setDescription(event.target.value)} />
+        {provider === "github" && host
+          ? <ImageTextarea repositoryPath={repositoryPath} gh={{ remote, host, fullName: `${host.owner}/${host.repository}`, webUrl: host.webBase }} rows={10} value={description} onChange={setDescription} />
+          : <textarea className="tg-message" rows={10} value={description} onChange={(event) => setDescription(event.target.value)} />}
         {preview && (
           <div className="gk-pr-preview">
             <strong>Preview: {plural(preview.commits.length, "commit")} · {plural(preview.files, "file")} · <b>+{preview.additions}</b> <i>−{preview.deletions}</i></strong>

@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { DiffText } from "./DiffText";
+import { hunkSpans } from "../mergeView";
 import { WrapToggle } from "./WrapToggle";
 import type { CommitRecord, FileAtRevision, RevisionDiff } from "../types";
 import { api } from "../api";
@@ -73,7 +75,7 @@ export function RevisionDiffView({ repositoryPath, file, history, selectedIndex,
     if (diff.binary) return <div className="ux-empty-state compact"><Icon name="file" />Binary file — no text diff available.</div>;
     if (!diff.hunks.length) return <div className="ux-empty-state compact"><Icon name="file" />No text changes to show.</div>;
     return <div className="ux-commit-diff-body">
-      {diff.hunks.map((hunk, hunkIndex) => (
+      {diff.hunks.map((hunk, hunkIndex) => { const spans = hunkSpans(hunk.lines); return (
         <div key={hunkIndex} className="ux-diff-hunk">
           <div className="ux-diff-hunk-header">@@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@{hunk.header ? ` ${hunk.header}` : ""}</div>
           {hunk.lines.map((line, lineIndex) => (
@@ -81,11 +83,11 @@ export function RevisionDiffView({ repositoryPath, file, history, selectedIndex,
               <span className="ux-diff-no ux-diff-no--old">{line.kind === "del" || line.kind === "ctx" ? line.number : ""}</span>
               <span className="ux-diff-no ux-diff-no--new">{line.kind === "add" || line.kind === "ctx" ? line.number : ""}</span>
               <span className="ux-diff-mark">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
-              <code>{line.text}</code>
+              <DiffText text={line.text} span={spans[lineIndex]} />
             </div>
           ))}
         </div>
-      ))}
+      ); })}
     </div>;
   };
 

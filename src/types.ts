@@ -52,6 +52,8 @@ export type BranchRecord = {
   current: boolean;
   remote: boolean;
   upstream: string | null;
+  /** Committer date of the tip (ISO), for sorting by date. */
+  date?: string;
 };
 
 export type RemoteRecord = {

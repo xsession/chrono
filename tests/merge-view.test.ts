@@ -47,3 +47,17 @@ eq([ops.filter((op) => op.kind !== "equal").length, Date.now() - started < 2000]
 const rewritten = diffLines(Array.from({ length: 6000 }, (_, i) => `a${i}`), Array.from({ length: 6000 }, (_, i) => `b${i}`));
 eq(rewritten.filter((op) => op.kind === "delete").length, 6000, "a complete rewrite is reported as replaced without freezing");
 console.log(`merge view: ${checks} checks passed`);
+// The same highlighting in ordinary diff views (DiffHunks and friends).
+{
+  const { hunkSpans } = await import("../src/mergeView.ts");
+  const spans = hunkSpans([
+    { kind: "ctx", text: "a" },
+    { kind: "del", text: "const timeout = 30;" },
+    { kind: "del", text: "retries(3)" },
+    { kind: "add", text: "const timeout = 45;" },
+    { kind: "add", text: "completely different text here" },
+    { kind: "add", text: "extra" },
+  ]);
+  assert.deepEqual(spans, [null, { from: 16, to: 18 }, null, { from: 16, to: 18 }, null, null]);
+  console.log("  ok  diff views mark changed characters of paired lines, not unrelated ones");
+}

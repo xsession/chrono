@@ -1104,3 +1104,12 @@ html.wrap-diffs .ux-diff-line, html.wrap-diffs .ls-line { white-space: pre-wrap;
 .gh-image-text.is-dragging textarea { outline: 2px dashed var(--gk-teal, #4fd1c5); outline-offset: -2px; }
 .gh-image-hint { display: flex; justify-content: space-between; gap: 8px; color: var(--gk-grey, #8b95a3); font-size: 10.5px; }
 .gh-image-hint .gk-link-button { cursor: pointer; }
+/* Blame views: the code column is content, not a label (same as issue #19). */
+html:not(.wrap-diffs) .ux-blame-table { width: max-content; }
+html:not(.wrap-diffs) .ux-blame-row { grid-template-columns: 54px 76px 140px 150px minmax(max-content, 1fr); }
+.ux-blame-row > pre { overflow: visible; text-overflow: clip; }
+html.wrap-diffs .ux-blame-row > pre { white-space: pre-wrap; word-break: break-word; }
+html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid-template-columns: 220px 48px minmax(max-content, 1fr); }
+/* Changed characters inside a changed line (DiffText.tsx) */
+.ux-diff-line--add mark.ux-diff-word { background: rgba(86, 196, 120, .38); color: inherit; border-radius: 2px; }
+.ux-diff-line--del mark.ux-diff-word { background: rgba(230, 100, 90, .42); color: inherit; border-radius: 2px; }

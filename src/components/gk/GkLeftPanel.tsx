@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { compareBy, SORT_LABEL, time, useRefSorts, type SortMode, type SortSection } from "../../refSort";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { api } from "../../api";
 import type { BranchRef, FlowType, GitflowConfig, RefGroups, RemoteRecord, StashFile, SubmoduleTree, TagRecord } from "../../types";
@@ -61,30 +62,11 @@ function buildTree(branches: BranchRef[], prefix = ""): TreeNode {
   return root;
 }
 
-// Sort order of LOCAL, REMOTE and TAGS (issue #15), remembered per section.
-type SortMode = "name" | "name-desc" | "newest" | "oldest";
-type SortSection = "local" | "remote" | "tags";
-const SORT_KEY = "chrono.refs.sort";
-const SORT_LABEL: Record<SortMode, string> = { name: "Name A → Z", "name-desc": "Name Z → A", newest: "Newest first", oldest: "Oldest first" };
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-function loadSorts(): Record<SortSection, SortMode> {
-  try { return { local: "name", remote: "name", tags: "name", ...(JSON.parse(localStorage.getItem(SORT_KEY) ?? "{}") as Partial<Record<SortSection, SortMode>>) }; }
-  catch { return { local: "name", remote: "name", tags: "name" }; }
-}
-const time = (iso: string | undefined) => (iso ? Date.parse(iso) || 0 : 0);
 /** Newest tip date in a branch folder, so folders sort with their branches. */
 function newestIn(node: TreeNode): number {
   let newest = node.branch ? time(node.branch.date) : 0;
   for (const child of node.children.values()) newest = Math.max(newest, newestIn(child));
   return newest;
-}
-export function compareBy(mode: SortMode, a: { name: string; time: number }, b: { name: string; time: number }): number {
-  switch (mode) {
-    case "name-desc": return collator.compare(b.name, a.name);
-    case "newest": return b.time - a.time || collator.compare(a.name, b.name);
-    case "oldest": return a.time - b.time || collator.compare(a.name, b.name);
-    default: return collator.compare(a.name, b.name);
-  }
 }
 
 const copy = async (text: string) => {
@@ -105,9 +87,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<SectionId>>(loadCollapsed);
   const [closedFolders, setClosedFolders] = useState<Set<string>>(new Set());
-  const [sorts, setSorts] = useState(loadSorts);
-  const setSort = (section: SortSection, mode: SortMode) => setSorts((current) => { const next = { ...current, [section]: mode }; localStorage.setItem(SORT_KEY, JSON.stringify(next)); return next; });
-  const sortMenu = (section: SortSection): MenuItem[] => (Object.keys(SORT_LABEL) as SortMode[]).map((mode) => ({ id: `sort-${mode}`, label: SORT_LABEL[mode], checked: sorts[section] === mode, onSelect: () => setSort(section, mode) }));
+  const { sorts, sortMenu } = useRefSorts();
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [openStash, setOpenStash] = useState<string | null>(null);
   const [stashFiles, setStashFiles] = useState<StashFile[] | null>(null);

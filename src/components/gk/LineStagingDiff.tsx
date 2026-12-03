@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DiffText } from "../DiffText";
+import { hunkSpans } from "../../mergeView";
 import { WrapToggle } from "../WrapToggle";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { api } from "../../api";
@@ -162,7 +164,7 @@ export function LineStagingDiff({ repositoryPath, file, initialSide, liveKey, on
           : !diff ? <div className="ux-empty-state compact"><i className="ux-spinner" />Loading diff…</div>
           : diff.binary ? <div className="ux-empty-state compact">Binary file — stage or discard it as a whole from the file list.</div>
           : !diff.hunks.length ? <div className="ux-empty-state compact">No {side} changes in this file.</div>
-          : diff.hunks.map((hunk, h) => (
+          : diff.hunks.map((hunk, h) => { const spans = hunkSpans(hunk.lines); return (
             <div key={h} className="ls-hunk">
               <div className="ls-hunk-head">
                 <code>@@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@ {hunk.header}</code>
@@ -189,12 +191,12 @@ export function LineStagingDiff({ repositoryPath, file, initialSide, liveKey, on
                     <span className="ux-diff-no ux-diff-no--old">{line.kind === "del" || line.kind === "ctx" ? line.number : ""}</span>
                     <span className="ux-diff-no ux-diff-no--new">{line.kind === "add" || line.kind === "ctx" ? line.number : ""}</span>
                     <span className="ux-diff-mark">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
-                    <code>{line.text}</code>
+                    <DiffText text={line.text} span={spans[i]} />
                   </div>
                 );
               })}
             </div>
-          ))}
+          ); })}
       </div>
     </section>
   );

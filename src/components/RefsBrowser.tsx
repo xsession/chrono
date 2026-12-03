@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SORT_LABEL, sortRefs, useRefSorts, type SortMode } from "../refSort";
 import type { ChangeEvent } from "react";
 import type { RefGroups, TagRecord } from "../types";
 import { api } from "../api";
@@ -140,10 +141,11 @@ export function RefsBrowser({ repositoryPath, headSha, onCheckout, onCheckoutRem
     return byRemote;
   }, [remoteBranches]);
 
-  const localMatches = localBranches.filter((branch) => isMatch(needle, branch.name, branch.upstream));
+  const { sorts, setSort } = useRefSorts();
+  const localMatches = sortRefs(sorts.local, localBranches.filter((branch) => isMatch(needle, branch.name, branch.upstream)));
   const worktrees = (groups?.worktrees ?? []).filter((wt) => isMatch(needle, wt.branch, wt.path));
   const stashes = (groups?.stashes ?? []).filter((stash) => isMatch(needle, stash.ref, stash.message));
-  const tags = (groups?.tags ?? []).filter((tag) => isMatch(needle, tag.name, tag.message));
+  const tags = sortRefs(sorts.tags, (groups?.tags ?? []).filter((tag) => isMatch(needle, tag.name, tag.message)));
   const submodules = (groups?.submodules ?? []).filter((sub) => isMatch(needle, sub.path, sub.summary));
 
   const remoteMatched = remoteBranches.filter((branch) => isMatch(needle, branch.name, branch.remote));
@@ -241,7 +243,7 @@ export function RefsBrowser({ repositoryPath, headSha, onCheckout, onCheckoutRem
         {error && <div className="ux-inline-warning"><Icon name="warning" /><span>{error}</span></div>}
         {/* LOCAL ----------------------------------------------------------- */}
         <SectionHeader label="Local" icon="branch" count={needle ? `${visibleCounts.local}/${localBranches.length}` : localBranches.length}
-          collapsed={collapsed.has("local")} onToggle={() => toggleSection("local")} />
+          collapsed={collapsed.has("local")} onToggle={() => toggleSection("local")} sort={{ mode: sorts.local, onChange: (mode) => setSort("local", mode) }} />
         {!collapsed.has("local") && (
           <div className="ux-refs-children" role="group">
             {localMatches.map((branch) => (
@@ -274,6 +276,7 @@ export function RefsBrowser({ repositoryPath, headSha, onCheckout, onCheckoutRem
         {/* REMOTE ----------------------------------------------------------- */}
         <SectionHeader label="Remote" icon="upload" count={needle ? `${visibleCounts.remote}/${remoteBranches.length}` : remoteBranches.length}
           collapsed={collapsed.has("remote")} onToggle={() => toggleSection("remote")}
+          sort={{ mode: sorts.remote, onChange: (mode) => setSort("remote", mode) }}
           />
         {!collapsed.has("remote") && (
           <div className="ux-refs-children" role="group">
@@ -291,7 +294,7 @@ export function RefsBrowser({ repositoryPath, headSha, onCheckout, onCheckoutRem
                   </button>
                   {remoteOpen && (
                     <div className="ux-refs-children" role="group">
-                      {branches.map((branch) => (
+                      {sortRefs(sorts.remote, branches).map((branch) => (
                         <RemoteBranchRow key={`${remote}/${branch.name}`} branch={branch} remote={remote} onCheckout={(name) => void trackCheckout(name)} busy={busy} />
                       ))}
                       {subGroups.map(([dir, dirBranches]) => (
@@ -392,7 +395,7 @@ export function RefsBrowser({ repositoryPath, headSha, onCheckout, onCheckoutRem
 
         {/* TAGS --------------------------------------------------------------- */}
         <SectionHeader label="Tags" icon="branch" count={needle ? `${visibleCounts.tags}/${groups?.tags.length ?? 0}` : groups?.tags.length ?? 0}
-          collapsed={collapsed.has("tags")} onToggle={() => toggleSection("tags")} />
+          collapsed={collapsed.has("tags")} onToggle={() => toggleSection("tags")} sort={{ mode: sorts.tags, onChange: (mode) => setSort("tags", mode) }} />
         {!collapsed.has("tags") && (
           <div className="ux-refs-children" role="group">
             {tags.map((tag: TagRecord) => {
@@ -477,20 +480,31 @@ export function RefsBrowser({ repositoryPath, headSha, onCheckout, onCheckoutRem
   );
 }
 
-function SectionHeader({ label, icon, count, collapsed, onToggle }: {
+function SectionHeader({ label, icon, count, collapsed, onToggle, sort }: {
   label: string;
   icon: "branch" | "upload" | "worktree" | "stash" | "submodule";
   count: string | number;
   collapsed: boolean;
   onToggle: () => void;
+  /** Sort order of the section (refSort.ts), shown as a small picker. */
+  sort?: { mode: SortMode; onChange: (mode: SortMode) => void };
 }) {
-  return (
+  const header = (
     <button role="treeitem" aria-expanded={!collapsed} className={`ux-refs-section${collapsed ? " is-collapsed" : ""}`} onClick={onToggle}>
       <Icon name={collapsed ? "chevronRight" : "chevronRight"} className={collapsed ? "" : "is-rotated"} />
       <Icon name={icon} />
       <span className="ux-refs-section-label">{label}</span>
       <span className="ux-refs-count">{count}</span>
     </button>
+  );
+  if (!sort) return header;
+  return (
+    <div className="ux-refs-section-row">
+      {header}
+      <select className="ux-refs-sort" value={sort.mode} aria-label={`Sort ${label.toLowerCase()}`} title={`Sort ${label.toLowerCase()}`} onChange={(event) => sort.onChange(event.target.value as SortMode)}>
+        {(Object.keys(SORT_LABEL) as SortMode[]).map((mode) => <option key={mode} value={mode}>{SORT_LABEL[mode]}</option>)}
+      </select>
+    </div>
   );
 }
 
