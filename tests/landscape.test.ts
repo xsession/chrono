@@ -130,6 +130,8 @@ ok(/e\.source!==parent/.test(script), "the page accepts messages only from Chron
 ok(/toChrono\(\{type:'ready'\}\)/.test(script) && /type==='scan'/.test(script), "ready/scan handshake present");
 ok(/testEntries/.test(script) && /function testStar/.test(script), "test entry points are marked apart from program entry points");
 ok(/type==='recent'/.test(script) && /id="heat"/.test(page) && /id="heatK"/.test(page), "heatmap overlay: switch, strength and recent-changes message");
+ok(/id="tilt"/.test(page) && /id="lift"/.test(page) && /function draw3d/.test(script) && /if\(tilt>0\)\{draw3d\(\);return\}/.test(script), "3D view: tilt, submodule lift/sink and the tilted renderer");
+ok(/getContext\('webgl'/.test(script) && /function softRender/.test(script) && /e\.button===1/.test(script) && /function glCamera/.test(script), "3D terrain: WebGL mesh, software fallback, middle-button orbit camera");
 ok(/id="histBtn"/.test(page) && /id="hslide"/.test(page) && /type==='history'/.test(script) && /toChrono\(\{type:'history'\}\)/.test(script), "history slider: button, slider and history request");
 ok(/id="heatSlide"/.test(page) && /id="heatNum"/.test(page) && /id="heatUnit"/.test(page) && /id="heatEnd"/.test(page) && /data-w="36500"/.test(page), "heatmap window: slider, presets, exact length and end date");
 new Function(script); checks += 1; // parses

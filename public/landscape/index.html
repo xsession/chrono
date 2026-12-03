@@ -18,7 +18,8 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,system-ui,sans-serif;overflow-x:clip}
 .app{display:grid;grid-template-columns:minmax(0,1fr) 370px;height:100dvh}
 .stage{position:relative;overflow:hidden;background:var(--sea);touch-action:none;user-select:none;-webkit-user-select:none}
-#map{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;outline-offset:-3px}
+#map,#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;outline-offset:-3px}#gl[hidden]{display:none}
+.compass{transition:transform .08s linear}
 .compass{position:absolute;left:14px;top:14px;width:52px;height:52px;pointer-events:none}
 .zoom{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:6px}
 .zoom button{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:600 20px/1 Overpass,sans-serif;cursor:pointer;box-shadow:0 1px 3px #0002}
@@ -70,6 +71,7 @@ input[type=search],select{font:16px Overpass,sans-serif;color:var(--ink);backgro
 .chk{display:flex;align-items:center;gap:10px;min-height:44px;font-weight:600}
 .chk input{width:22px;height:22px;accent-color:var(--mag)}
 .lbl{display:grid;gap:4px;font-size:14px;color:var(--soft)}
+#v3d{display:grid;gap:6px}.v3dhint{font-size:12px;color:var(--soft)}#v3d b{color:var(--ink)}#tilt,#lift{width:100%;accent-color:var(--terr)}.v3dbtns{display:flex;flex-wrap:wrap;gap:6px}.v3dbtns .btn{min-height:32px;padding:2px 10px;font-size:13px;width:auto}
 #heatOpts{display:grid;gap:10px;padding:0 0 4px 32px}#heatOpts[hidden]{display:none}#heatK{width:100%;accent-color:var(--heat)}
 .heatwin{display:grid;gap:6px;font-size:14px;color:var(--soft)}.heatwin b{color:var(--ink);font-weight:700}
 #heatSlide{width:100%;accent-color:var(--heat)}
@@ -105,6 +107,7 @@ details b{font-weight:800}
 </style></head><body>
 <div class="app">
  <div class="stage" id="stage">
+  <canvas id="gl" aria-hidden="true" hidden></canvas>
   <canvas id="map" tabindex="0" aria-label="Topographic map of the codebase. Arrow keys pan, plus and minus zoom."></canvas>
   <svg class="compass" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="29" r="16" style="fill:var(--bg);stroke:var(--line)"/><path d="M26 14 31 29H21Z" style="fill:var(--mag)"/><path d="M26 44 21 29H31Z" style="fill:var(--ink);opacity:.5"/><text x="26" y="10" text-anchor="middle" style="font:800 10px Overpass,sans-serif;fill:var(--ink)">N</text></svg>
   <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zhome" aria-label="Show whole map">⌂</button></div>
@@ -157,6 +160,14 @@ details b{font-weight:800}
    </div>
    <button class="btn" id="histBtn" hidden title="Scroll through the repository's history: files appear, grow and go as the commits did">⏳ Replay the history</button>
    <label class="chk" id="terrRow" hidden><input type="checkbox" id="terr" checked> Show git submodules as territories</label>
+   <div class="lbl" id="v3d" role="group" aria-label="3D view">
+    <span>3D view: tilt the map <b id="tiltv">0°</b></span>
+    <input type="range" id="tilt" min="0" max="85" step="1" value="0" aria-label="Tilt the map">
+    <small class="v3dhint">Middle mouse button: drag to rotate and tilt freely (or Q / E). Left button pans, the wheel zooms.</small>
+    <span id="liftRow">Submodules: sink (−) or lift (+) <b id="liftv">level</b></span>
+    <input type="range" id="lift" min="-100" max="100" step="5" value="0" aria-label="Move submodules down or up">
+    <span class="v3dbtns"><button class="btn" type="button" data-v="0,0" id="flat" disabled>Flat</button><button class="btn" type="button" data-v="50,0.6">Lift submodules</button><button class="btn" type="button" data-v="50,-0.6">Sink submodules</button></span>
+   </div>
    <label class="lbl">Height shows<select id="elev"><option value="size">Amount of code</option><option value="imp">How many files depend on it</option></select></label>
   </div>
   <h2>Legend</h2>
@@ -213,6 +224,8 @@ let P=null,cam={x:W/2,y:H/2,k:1},vw=300,vh=300,dpr=1,fit=1;
 let sel=null,mode='explore',fogOn=false,terrOn=true,elev='size',route=null,rFrom=null,rTo=null,rPick='from',rNote='',tour=[],tourI=-1;
 let visited=new Set(),trail=[];
 let terr=null,mask=null,hgt=null,GW=400,GH=280,iso1=[],coast=null,fogCv=null,streets=null;
+/* 3D view: tilt (radians) and how far submodules are lifted (+) or sunk (−) per nesting level */
+let tilt=0,lift=0,terrVer=0;const LIFT=240;
 const memStore=new Map();
 /* Chrono bridge: the sandboxed page has no storage of its own, so the trail and fog live in Chrono. */
 const store=EMBED?{get(k){return memStore.has(k)?memStore.get(k):null},set(k,v){memStore.set(k,v);toChrono({type:'store',key:k,value:v})}}:{get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
@@ -378,7 +391,7 @@ function build(name,recs,cut=0,demo=false,pre=null,note='',repos=null,syms=null)
  const tree=[],walk=r=>{tree.push(r);RP.filter(x=>x.parent===r).sort((a,b)=>a.title.localeCompare(b.title)).forEach(walk)};walk(RP[0]);
  P.tree=tree;
  {const SY=new Map();if(syms){for(const k in syms)if(files[syms[k]])SY.set(k,syms[k])}else{const cnt=new Map();recs.forEach((r,i)=>{for(const n of(r.syms||[]).concat(r.cs?r.cs.decl:[])){const a=cnt.get(n);if(a){if(a[a.length-1]!==i)a.push(i)}else cnt.set(n,[i])}});for(const[n,a]of cnt){if(a.length<=2)SY.set(n,a.sort((x,y)=>files[y].loc-files[x].loc)[0]);else{const k=a.filter(i=>files[i].name.replace(/\.[^.]+$/,'')===n).sort((x,y)=>files[y].loc-files[x].loc)[0];if(k!==undefined)SY.set(n,k)}}}P.syms=SY}
- RT=null;rtT=-1;rtPlay=false;$('#tl').hidden=true;$('#terrRow').hidden=RP.length<2;buildHighways();
+ RT=null;rtT=-1;rtPlay=false;$('#tl').hidden=true;$('#terrRow').hidden=RP.length<2;for(const el of[$('#liftRow'),$('#lift')])el.hidden=RP.length<2;document.querySelectorAll('.v3dbtns [data-v$="0.6"]').forEach(b=>{b.hidden=RP.length<2});buildHighways();
  sel=null;route=null;rFrom=rTo=null;rPick='from';rNote='';tour=[];tourI=-1;
  const saved=store.get('codemap:'+name);visited=new Set((saved&&saved.v||[]).filter(p=>P.byPath.has(p)));trail=(saved&&saved.t||[]).filter(p=>P.byPath.has(p));
  terrainBuild();paintTerrain();
@@ -417,13 +430,16 @@ function terrainBuild(){
  for(let j=0;j<GH;j++)for(let i=0;i<GW;i++){const k=j*GW+i;hgt[k]=mask[k]*(.1+.86*Math.min(1,bump[k]/bm)+(vnoise(i/12,j/12)-.5)*.05)}
  iso1=[];let n=0;for(let lv=.16;lv<1;lv+=.08){iso1.push({p:iso(hgt,lv),idx:n%4===3});n++}
  coast=iso(mask,.5);
- P.borders=[];P.tdepth=null;
- if(terrOn&&P.repos.length>1){
+ P.borders=[];P.tdepth=null;P.layer=null;P.layerEdges=[];terrVer++;
+ if(P.repos.length>1){
   const own=new Int16Array(N).fill(-1);
   for(const f of P.files){if(f.off)continue;const q=f.cell,i0=Math.max(0,Math.floor(q.x/cs)),i1=Math.min(GW-1,Math.floor((q.x+q.w)/cs)),j0=Math.max(0,Math.floor(q.y/ch)),j1=Math.min(GH-1,Math.floor((q.y+q.h)/ch));for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++)own[j*GW+i]=f.repo.id}
   const td=new Uint8Array(N);
-  for(const r of P.repos){if(!r.depth||!r.bb)continue;let ind=new Float32Array(N);for(let k=0;k<N;k++){const o=own[k];if(o>=0&&P.repos[o].anc.has(r.id))ind[k]=1}ind=boxBlur(boxBlur(ind,3),3);for(let k=0;k<N;k++)if(ind[k]>=.5&&r.depth>td[k])td[k]=r.depth;P.borders.push({r,p:iso(ind,.5)})}
-  P.tdepth=td;
+  /* layer: the deepest repository whose territory covers each cell (3D view) */
+  const layer=new Int16Array(N).fill(0);
+  for(const r of [...P.repos].sort((a,b)=>a.depth-b.depth)){if(!r.depth||!r.bb)continue;let ind=new Float32Array(N);for(let k=0;k<N;k++){const o=own[k];if(o>=0&&P.repos[o].anc.has(r.id))ind[k]=1}ind=boxBlur(boxBlur(ind,3),3);for(let k=0;k<N;k++)if(ind[k]>=.5){if(r.depth>td[k])td[k]=r.depth;layer[k]=r.id}P.layerEdges.push({r,p:iso(ind,.5)})}
+  P.layer=layer;
+  if(terrOn){P.tdepth=td;P.borders=P.layerEdges}
  }
 }
 function iso(arr,lv){
@@ -464,7 +480,8 @@ function buildFog(){
 /* ---------- drawing ---------- */
 let need=false;const req=()=>{if(!need){need=true;requestAnimationFrame(draw)}};
 const sc=()=>fit*cam.k;
-const toWorld=(x,y)=>({x:cam.x+(x-vw/2)/sc(),y:cam.y+(y-vh/2)/sc()});
+const tc=()=>tilt>0?Math.cos(tilt):1;
+const toWorld=(x,y)=>({x:cam.x+(x-vw/2)/sc(),y:cam.y+(y-vh/2)/(sc()*tc())});
 const clampK=k=>Math.max(KMIN,Math.min(KMAX,k));
 const clampCam=()=>{cam.x=Math.max(0,Math.min(W,cam.x));cam.y=Math.max(0,Math.min(H,cam.y))};
 const boxes=[];
@@ -484,7 +501,8 @@ function testStar(x,y){cx.beginPath();for(let i=0;i<10;i++){const r=i%2?2.6:6.5,
 function star(x,y){cx.beginPath();for(let i=0;i<10;i++){const r=i%2?3.6:8.5,a=-Math.PI/2+i*Math.PI/5;cx.lineTo(x+r*Math.cos(a),y+r*Math.sin(a))}cx.closePath();cx.lineJoin='round';cx.lineWidth=3;cx.strokeStyle=C.halo;cx.stroke();cx.fillStyle=C.mag;cx.fill();boxes.push([x-9,y-9,18,18])}
 function dot(x,y,r,col){cx.beginPath();cx.arc(x,y,r,0,7);cx.lineWidth=3;cx.strokeStyle=C.halo;cx.stroke();cx.fillStyle=col;cx.fill()}
 function draw(){
- need=false;if(!P)return;const s=sc(),ox=vw/2-cam.x*s,oy=vh/2-cam.y*s,kz=cam.k;
+ need=false;if(!P)return;if(tilt>0){draw3d();return}
+ if(!glcv.hidden){glcv.hidden=true;$('.compass').style.transform=''}const s=sc(),ox=vw/2-cam.x*s,oy=vh/2-cam.y*s,kz=cam.k;
  cx.setTransform(dpr,0,0,dpr,0,0);cx.fillStyle=rgb(C.sea);cx.fillRect(0,0,vw,vh);
  cx.setTransform(dpr*s,0,0,dpr*s,dpr*ox,dpr*oy);cx.imageSmoothingEnabled=true;cx.drawImage(terr,0,0,W,H);
  cx.lineJoin='round';cx.lineCap='round';
@@ -530,6 +548,141 @@ function minimap(){
  if(heatOn&&REC&&P.heat&&mode!=='run'){const hc=heatCol();for(const f of P.files){const v=P.heat[f.id];if(!v||f.off)continue;mx.fillStyle=`rgba(${hc(v)},${(.35+.65*v*heatK).toFixed(3)})`;mx.beginPath();mx.arc(f.x*k,f.y*k,1+2*v,0,7);mx.fill()}}mx.strokeStyle=C.mag;mx.lineWidth=1.5;mx.strokeRect((cam.x-vw/2/s)*k,(cam.y-vh/2/s)*k,vw/s*k,vh/s*k);
 }
 
+/* ---------- 3D view: tilt the map, lift or sink submodules ---------- */
+const zOf=r=>lift&&r?r.depth*lift*LIFT:0;
+function proj3(x,y,z){
+ if(tilt>0&&MVP){const X=x-W/2,Y=z,Z=y-H/2,m=MVP,w=m[3]*X+m[7]*Y+m[11]*Z+m[15];if(w<=1e-6)return[-1e5,-1e5];
+  return[((m[0]*X+m[4]*Y+m[8]*Z+m[12])/w+1)/2*vw,(1-(m[1]*X+m[5]*Y+m[9]*Z+m[13])/w)/2*vh]}
+ const s=sc(),c=Math.cos(tilt),sn=Math.sin(tilt);return[(x-cam.x)*s+vw/2,((y-cam.y)*c-z*sn)*s+vh/2]}
+/* Ground height at a map point (the same grid the terrain mesh is built from). */
+function heightAt(x,y){if(!hgt||!tilt)return 0;const i=Math.max(0,Math.min(GW-1,Math.floor(x/W*GW))),j=Math.max(0,Math.min(GH-1,Math.floor(y/H*GH)));return hgt[j*GW+i]*HSC}
+
+/* ---------- real 3D: the height grid as a WebGL mesh, orbit camera ---------- */
+let yaw=0,GLX=null,MVP=null;const HSC=110,STEP=2,glcv=$('#gl');
+const glOn=()=>tilt>0&&glInit();
+function glInit(){
+ if(GLX!==null)return GLX;
+ try{
+  const g=glcv.getContext('webgl',{antialias:true,alpha:false});if(!g){GLX=false;return false}
+  const sh=(type,src)=>{const o=g.createShader(type);g.shaderSource(o,src);g.compileShader(o);if(!g.getShaderParameter(o,g.COMPILE_STATUS))throw new Error(g.getShaderInfoLog(o));return o};
+  const pr=g.createProgram();
+  g.attachShader(pr,sh(g.VERTEX_SHADER,'attribute vec3 p;attribute vec2 uv;attribute vec3 n;uniform mat4 m;varying vec2 v;varying float l;void main(){v=uv;l=.58+.5*max(dot(normalize(n),normalize(vec3(-.45,.85,-.4))),0.);gl_Position=m*vec4(p,1.);}'));
+  g.attachShader(pr,sh(g.FRAGMENT_SHADER,'precision mediump float;uniform sampler2D t;varying vec2 v;varying float l;void main(){gl_FragColor=vec4(texture2D(t,v).rgb*l,1.);}'));
+  g.linkProgram(pr);if(!g.getProgramParameter(pr,g.LINK_STATUS))throw new Error(g.getProgramInfoLog(pr));
+  GLX={g,pr,p:g.getAttribLocation(pr,'p'),uv:g.getAttribLocation(pr,'uv'),n:g.getAttribLocation(pr,'n'),m:g.getUniformLocation(pr,'m'),t:g.getUniformLocation(pr,'t'),
+   bp:g.createBuffer(),buv:g.createBuffer(),bn:g.createBuffer(),bi:g.createBuffer(),tex:g.createTexture(),count:0,key:''};
+ }catch(e){GLX=false}
+ return GLX;
+}
+/* Mesh: every STEP-th grid point, raised by its height; submodules moved by
+   their lift; with a lift, triangles across repositories are left out so
+   each submodule is its own floating (or sunken) plate. */
+function glMesh(){
+ const X=GLX,g=X.g,key=terrVer+'|'+lift+'|'+(isDark()?1:0)+'|'+(terr?terr.width:0);if(X.key===key)return;X.key=key;
+ const nx=Math.floor((GW-1)/STEP)+1,ny=Math.floor((GH-1)/STEP)+1,V=nx*ny,pos=new Float32Array(V*3),uv=new Float32Array(V*2),nr=new Float32Array(V*3),lay=new Int16Array(V),hh=new Float32Array(V);
+ for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){const gi=Math.min(GW-1,i*STEP),gj=Math.min(GH-1,j*STEP),k=gj*GW+gi,v=j*nx+i,id=P&&P.layer?P.layer[k]:0;
+  lay[v]=id;hh[v]=hgt[k]*HSC;pos[v*3]=(gi+.5)*W/GW-W/2;pos[v*3+1]=hh[v]+zOf(P.repos[id]);pos[v*3+2]=(gj+.5)*H/GH-H/2;uv[v*2]=(gi+.5)/GW;uv[v*2+1]=(gj+.5)/GH}
+ const dx=STEP*W/GW,dz=STEP*H/GH;
+ for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){const v=j*nx+i,l=hh[j*nx+Math.max(0,i-1)],r=hh[j*nx+Math.min(nx-1,i+1)],u=hh[Math.max(0,j-1)*nx+i],d=hh[Math.min(ny-1,j+1)*nx+i];
+  const a=-(r-l)/(2*dx),c=-(d-u)/(2*dz),len=Math.hypot(a,1,c);nr[v*3]=a/len;nr[v*3+1]=1/len;nr[v*3+2]=c/len}
+ const idx=[];for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){const a=j*nx+i,b=a+1,c=a+nx,d=c+1;if(lift&&!(lay[a]===lay[b]&&lay[a]===lay[c]&&lay[a]===lay[d]))continue;idx.push(a,c,b,b,c,d)}
+ const put=(buf,data,kind=g.ARRAY_BUFFER)=>{g.bindBuffer(kind,buf);g.bufferData(kind,data,g.STATIC_DRAW)};
+ put(X.bp,pos);put(X.buv,uv);put(X.bn,nr);put(X.bi,new Uint16Array(idx),g.ELEMENT_ARRAY_BUFFER);X.count=idx.length;
+ g.bindTexture(g.TEXTURE_2D,X.tex);g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,false);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,terr);
+ for(const[pn,pv]of[[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,pn,pv);
+}
+const mat=(a,b)=>{const o=new Float32Array(16);for(let i=0;i<4;i++)for(let j=0;j<4;j++){let v=0;for(let k=0;k<4;k++)v+=a[k*4+j]*b[i*4+k];o[i*4+j]=v}return o};
+/* Orbit camera around the map point at the centre of the view: tilt from
+   straight above, yaw around the vertical axis, distance from the zoom. */
+function glCamera(){
+ const fov=40*Math.PI/180,d=(vh/(fit*cam.k))/2/Math.tan(fov/2),e=Math.PI/2-tilt,tx=cam.x-W/2,tz=cam.y-H/2;
+ const ex=tx+Math.sin(yaw)*Math.cos(e)*d,ey=Math.sin(e)*d,ez=tz+Math.cos(yaw)*Math.cos(e)*d;
+ let fx=tx-ex,fy=-ey,fz=tz-ez;const fl=Math.hypot(fx,fy,fz);fx/=fl;fy/=fl;fz/=fl;
+ const ux=-Math.sin(yaw)*Math.sin(e),uy=Math.cos(e),uz=-Math.cos(yaw)*Math.sin(e);
+ let sx=fy*uz-fz*uy,sy=fz*ux-fx*uz,sz=fx*uy-fy*ux;const sl=Math.hypot(sx,sy,sz)||1;sx/=sl;sy/=sl;sz/=sl;
+ const vx=sy*fz-sz*fy,vy=sz*fx-sx*fz,vz=sx*fy-sy*fx;
+ const view=new Float32Array([sx,vx,-fx,0,sy,vy,-fy,0,sz,vz,-fz,0,-(sx*ex+sy*ey+sz*ez),-(vx*ex+vy*ey+vz*ez),fx*ex+fy*ey+fz*ez,1]);
+ const near=d*.02,far=d*20,f=1/Math.tan(fov/2),a=vw/vh;
+ const proj=new Float32Array([f/a,0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0]);
+ MVP=mat(proj,view);
+}
+/* Without WebGL: a coarser mesh drawn as shaded triangles, far ones first. */
+let SOFT=null;
+function softMesh(){
+ const key=terrVer+'|'+lift+'|'+(isDark()?1:0);if(SOFT&&SOFT.key===key)return SOFT;
+ const ST=6,nx=Math.floor((GW-1)/ST)+1,ny=Math.floor((GH-1)/ST)+1,V=nx*ny,P3d=new Float32Array(V*3),lay=new Int16Array(V),hh=new Float32Array(V);
+ const px=terr.getContext('2d').getImageData(0,0,GW,GH).data;
+ for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){const gi=Math.min(GW-1,i*ST),gj=Math.min(GH-1,j*ST),k=gj*GW+gi,v=j*nx+i,id=P&&P.layer?P.layer[k]:0;lay[v]=id;hh[v]=hgt[k]*HSC;P3d[v*3]=(gi+.5)*W/GW-W/2;P3d[v*3+1]=hh[v]+zOf(P.repos[id]);P3d[v*3+2]=(gj+.5)*H/GH-H/2}
+ const tris=[],L=[-.45,.85,-.4],ll=Math.hypot(...L);
+ const add=(a,b,c)=>{if(lift&&!(lay[a]===lay[b]&&lay[a]===lay[c]))return;
+  const ax=P3d[a*3],ay=P3d[a*3+1],az=P3d[a*3+2],ux=P3d[b*3]-ax,uy=P3d[b*3+1]-ay,uz=P3d[b*3+2]-az,wx=P3d[c*3]-ax,wy=P3d[c*3+1]-ay,wz=P3d[c*3+2]-az;
+  let nx2=uy*wz-uz*wy,ny2=uz*wx-ux*wz,nz2=ux*wy-uy*wx;if(ny2<0){nx2=-nx2;ny2=-ny2;nz2=-nz2}const nl=Math.hypot(nx2,ny2,nz2)||1;
+  const lam=Math.max(0,(nx2*L[0]+ny2*L[1]+nz2*L[2])/(nl*ll)),sh=.58+.5*lam;
+  const cxp=(ax+P3d[b*3]+P3d[c*3])/3+W/2,czp=(az+P3d[b*3+2]+P3d[c*3+2])/3+H/2,gi=Math.max(0,Math.min(GW-1,Math.floor(cxp/W*GW))),gj=Math.max(0,Math.min(GH-1,Math.floor(czp/H*GH))),o=(gj*GW+gi)*4;
+  tris.push({a,b,c,col:`rgb(${Math.min(255,px[o]*sh)|0},${Math.min(255,px[o+1]*sh)|0},${Math.min(255,px[o+2]*sh)|0})`})};
+ for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){const a=j*nx+i,b=a+1,c=a+nx,d=c+1;add(a,c,b);add(b,c,d)}
+ SOFT={key,P3d,tris,V};return SOFT;
+}
+function softRender(){
+ const M=softMesh(),m=MVP,sx=new Float32Array(M.V),sy=new Float32Array(M.V),sw=new Float32Array(M.V);
+ for(let v=0;v<M.V;v++){const X=M.P3d[v*3],Y=M.P3d[v*3+1],Z=M.P3d[v*3+2],w=m[3]*X+m[7]*Y+m[11]*Z+m[15];sw[v]=w;sx[v]=((m[0]*X+m[4]*Y+m[8]*Z+m[12])/w+1)/2*vw;sy[v]=(1-(m[1]*X+m[5]*Y+m[9]*Z+m[13])/w)/2*vh}
+ cx.setTransform(dpr,0,0,dpr,0,0);cx.fillStyle=rgb(C.sea);cx.fillRect(0,0,vw,vh);
+ const vis=M.tris.filter(t=>sw[t.a]>0&&sw[t.b]>0&&sw[t.c]>0);
+ for(const t of vis)t.d=sw[t.a]+sw[t.b]+sw[t.c];
+ vis.sort((p,q)=>q.d-p.d);cx.lineWidth=.8;cx.lineJoin='round';
+ for(const t of vis){cx.beginPath();cx.moveTo(sx[t.a],sy[t.a]);cx.lineTo(sx[t.b],sy[t.b]);cx.lineTo(sx[t.c],sy[t.c]);cx.closePath();cx.fillStyle=t.col;cx.strokeStyle=t.col;cx.fill();cx.stroke()}
+}
+function glRender(){
+ const X=GLX,g=X.g,w=Math.round(vw*dpr),h=Math.round(vh*dpr);if(glcv.width!==w||glcv.height!==h){glcv.width=w;glcv.height=h}
+ glcv.hidden=false;glMesh();
+ const sea=C.sea;g.viewport(0,0,w,h);g.clearColor(sea[0]/255,sea[1]/255,sea[2]/255,1);g.enable(g.DEPTH_TEST);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
+ g.useProgram(X.pr);g.uniformMatrix4fv(X.m,false,MVP);g.activeTexture(g.TEXTURE0);g.bindTexture(g.TEXTURE_2D,X.tex);g.uniform1i(X.t,0);
+ for(const[loc,buf,size]of[[X.p,X.bp,3],[X.uv,X.buv,2],[X.n,X.bn,3]]){g.bindBuffer(g.ARRAY_BUFFER,buf);g.enableVertexAttribArray(loc);g.vertexAttribPointer(loc,size,g.FLOAT,false,0,0)}
+ g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,X.bi);g.drawElements(g.TRIANGLES,X.count,g.UNSIGNED_SHORT,0);
+}
+/* The repositories that own land, each with its lift (or sink). */
+function layers3d(){
+ const ids=P.layer?new Set(P.layer):new Set([0]);ids.add(0);
+ return [...ids].filter(id=>P.repos[id]).map(id=>({id,r:P.repos[id],z:zOf(P.repos[id])}));
+}
+function draw3d(){
+ const s=sc();boxes.length=0;const real=glOn();
+ cx.setTransform(dpr,0,0,dpr,0,0);
+ const list=layers3d().sort((a,b)=>a.z-b.z);
+ glCamera();
+ if(real){cx.clearRect(0,0,vw,vh);glRender()}else{glcv.hidden=true;softRender()}
+ cx.setTransform(dpr,0,0,dpr,0,0);
+ /* Posts from each moved layer down to where it sits on the map. */
+ cx.setLineDash([4,4]);cx.lineWidth=1.2;cx.strokeStyle=C.terrLine;cx.globalAlpha=.7;
+ for(const l of list){if(!l.z||!l.r||!l.r.bb)continue;const b=l.r.bb;for(const[x,y]of[[b.x,b.y],[b.x+b.w,b.y],[b.x,b.y+b.h],[b.x+b.w,b.y+b.h]]){const a=proj3(x,y,0),t=proj3(x,y,l.z);cx.beginPath();cx.moveTo(a[0],a[1]);cx.lineTo(t[0],t[1]);cx.stroke()}}
+ cx.setLineDash([]);cx.globalAlpha=1;
+ const on=(x,y)=>x>-20&&y>-20&&x<vw+20&&y<vh+20,P3=f=>proj3(f.x,f.y,zOf(f.repo)+heightAt(f.x,f.y)+2);
+ if(heatOn&&REC&&P.heat&&mode!=='run'){const hc=heatCol();for(const f of P.files){const v=P.heat[f.id];if(!v||f.off)continue;const[x,y]=P3(f);if(!on(x,y))continue;const R=Math.max(6,f.r*s*(1+.9*v)),c=hc(v),g=cx.createRadialGradient(x,y,0,x,y,R);g.addColorStop(0,`rgba(${c},${(heatK*(.3+.6*v)).toFixed(3)})`);g.addColorStop(1,`rgba(${c},0)`);cx.fillStyle=g;cx.beginPath();cx.arc(x,y,R,0,7);cx.fill()}}
+ cx.fillStyle=C.soft+'.7)';
+ for(const f of P.files){if(f.off||f.r*s<3.5)continue;const[x,y]=P3(f);if(!on(x,y))continue;cx.beginPath();cx.arc(x,y,Math.min(4.5,1.4+f.r*s*.05),0,7);cx.fill()}
+ if(sel){const[sx,sy]=P3(sel);cx.lineWidth=2;for(const[list2,col]of[[sel.inn,C.teal],[sel.out,C.mag]])for(const i of list2){const f=P.files[i];if(f.off)continue;const[x,y]=P3(f);cx.strokeStyle=col;cx.beginPath();cx.moveTo(x,y);cx.lineTo(sx,sy);cx.stroke()}}
+ if(histOn){cx.lineWidth=2;cx.strokeStyle=C.test;for(const f of P.files){if(!f.born||f.off)continue;const[x,y]=P3(f);if(!on(x,y))continue;cx.beginPath();cx.arc(x,y,Math.max(5,Math.min(14,f.r*s*.6)),0,7);cx.stroke()}}
+ for(const f of P.hubs){if(f.off)continue;const[x,y]=P3(f);if(on(x,y))tower(x,y)}
+ for(const f of P.entries){if(f.off)continue;const[x,y]=P3(f);if(on(x,y))star(x,y)}
+ if(sel){const[x,y]=P3(sel);cx.beginPath();cx.arc(x,y,10,0,7);cx.lineWidth=5;cx.strokeStyle=C.halo;cx.stroke();cx.lineWidth=2.5;cx.strokeStyle=C.mag;cx.stroke();boxes.push([x-11,y-11,22,22]);label(sel.name,x+14,y+5,`800 14px ${FF}`,C.ink)}
+ for(const l of list){if(!l.r||!l.r.depth||!l.r.bb)continue;const b=l.r.bb,[x,y]=proj3(b.x+b.w/2,b.y,l.z);label(l.r.title,x,y-6,`800 15px ${FF}`,C.terrInk,true)}
+ for(const d of P.dirs){if(d.depth!==1||(histOn&&!d.on))continue;const sw=d.rect.w*s;if(sw<70)continue;const cxk=Math.min(GW-1,Math.floor((d.rect.x+d.rect.w/2)/W*GW)),cyk=Math.min(GH-1,Math.floor((d.rect.y+d.rect.h/2)/H*GH)),rid=P.layer?P.layer[cyk*GW+cxk]:0;const mx0=d.rect.x+d.rect.w/2,my0=d.rect.y+d.rect.h/2,[x,y]=proj3(mx0,my0,zOf(P.repos[rid])+heightAt(mx0,my0)+18);label(short(d.name),x,y,`italic 600 17px ${FF}`,C.label,true)}
+ for(const f of[...P.entries,...P.hubs]){if(f.off)continue;const[x,y]=P3(f);label(f.name,x+10,y+4,`600 13px ${FF}`,C.ink)}
+ let n=0;for(const f of P.byLoc){if(n>300)break;if(f.off||f.r*s<16)continue;const[x,y]=P3(f);if(!on(x,y))continue;n++;label(f.name,x+7,y+4,`400 12px ${FF}`,C.ink)}
+ $('#lod').textContent=`3D view · tilted ${Math.round(tilt*180/Math.PI)}°${yaw?` · turned ${Math.round(((yaw*180/Math.PI)%360+360)%360)}°`:''}${lift?` · submodules ${lift>0?'lifted':'sunk'}`:''}${real?'':' · simplified (no WebGL)'}`;
+ $('.compass').style.transform=`rotate(${yaw}rad)`;
+ minimap();
+}
+function set3d(t,l){
+ tilt=Math.max(0,Math.min(85,t))*Math.PI/180;lift=Math.max(-1,Math.min(1,l));if(!tilt)yaw=0;
+ $('#tilt').value=String(Math.round(tilt*180/Math.PI));$('#lift').value=String(Math.round(lift*100));
+ $('#liftv').textContent=lift?`${lift>0?'+':'−'}${Math.round(Math.abs(lift)*100)}%`:'level';$('#tiltv').textContent=`${Math.round(tilt*180/Math.PI)}°`;
+ $('#flat').disabled=!tilt&&!lift&&!yaw;req();
+}
+$('#tilt').addEventListener('input',e=>set3d(+e.target.value,lift));
+$('#lift').addEventListener('input',e=>set3d(tilt*180/Math.PI,+e.target.value/100));
+$('#v3d').addEventListener('click',e=>{const b=e.target.closest('button[data-v]');if(!b)return;const[t,l]=b.dataset.v.split(',').map(Number);set3d(t,l)});
+
 /* ---------- camera ---------- */
 let anim=0;
 function flyTo(x,y,k){
@@ -539,27 +692,34 @@ function flyTo(x,y,k){
  anim=requestAnimationFrame(step);
 }
 function flyBounds(list){let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;for(const f of list){x0=Math.min(x0,f.x);y0=Math.min(y0,f.y);x1=Math.max(x1,f.x);y1=Math.max(y1,f.y)}const bw=x1-x0+120,bh=y1-y0+120;flyTo((x0+x1)/2,(y0+y1)/2,Math.min(W/bw,H/bh,6))}
-function zoomAt(x,y,f){cancelAnimationFrame(anim);const w=toWorld(x,y);cam.k=clampK(cam.k*f);const s=sc();cam.x=w.x-(x-vw/2)/s;cam.y=w.y-(y-vh/2)/s;clampCam();req()}
+function zoomAt(x,y,f){if(tilt>0){cancelAnimationFrame(anim);cam.k=clampK(cam.k*f);req();return}cancelAnimationFrame(anim);const w=toWorld(x,y);cam.k=clampK(cam.k*f);const s=sc();cam.x=w.x-(x-vw/2)/s;cam.y=w.y-(y-vh/2)/(s*tc());clampCam();req()}
 function resize(){const r=stage.getBoundingClientRect();vw=Math.max(1,r.width);vh=Math.max(1,r.height);dpr=Math.min(2,devicePixelRatio||1);cv.width=Math.round(vw*dpr);cv.height=Math.round(vh*dpr);fit=Math.min(vw/W,vh/H);mm.width=150*dpr;mm.height=105*dpr;req()}
 
 /* ---------- interaction ---------- */
 const pts=new Map();let moved=0,pinch=null,wasPinch=false;
 const pos=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}};
-cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,pos(e));if(pts.size===1){moved=0;wasPinch=false}if(pts.size===2){const[a,b]=[...pts.values()];pinch={d:Math.hypot(a.x-b.x,a.y-b.y)||1,k:cam.k,w:toWorld((a.x+b.x)/2,(a.y+b.y)/2)};wasPinch=true}cancelAnimationFrame(anim)});
-cv.addEventListener('pointermove',e=>{const p=pts.get(e.pointerId);if(!p)return;const n=pos(e);
- if(pts.size===1){const s=sc();cam.x-=(n.x-p.x)/s;cam.y-=(n.y-p.y)/s;moved+=Math.abs(n.x-p.x)+Math.abs(n.y-p.y)}
+let orbit=null;
+cv.addEventListener('mousedown',e=>{if(e.button===1)e.preventDefault()});
+cv.addEventListener('auxclick',e=>{if(e.button===1)e.preventDefault()});
+cv.addEventListener('pointerdown',e=>{if(e.button===1){e.preventDefault();orbit={id:e.pointerId,x:e.clientX,y:e.clientY};try{cv.setPointerCapture(e.pointerId)}catch(_){}cancelAnimationFrame(anim);return}cv.setPointerCapture(e.pointerId);pts.set(e.pointerId,pos(e));if(pts.size===1){moved=0;wasPinch=false}if(pts.size===2){const[a,b]=[...pts.values()];pinch={d:Math.hypot(a.x-b.x,a.y-b.y)||1,k:cam.k,w:toWorld((a.x+b.x)/2,(a.y+b.y)/2)};wasPinch=true}cancelAnimationFrame(anim)});
+cv.addEventListener('pointermove',e=>{
+ if(orbit&&e.pointerId===orbit.id){const dx=e.clientX-orbit.x,dy=e.clientY-orbit.y;orbit.x=e.clientX;orbit.y=e.clientY;yaw-=dx*.008;set3d(Math.max(1,tilt*180/Math.PI-dy*.35),lift);return}
+ const p=pts.get(e.pointerId);if(!p)return;const n=pos(e);
+ if(pts.size===1&&tilt>0){const s=sc(),e2=Math.max(.3,Math.cos(tilt)),dx=n.x-p.x,dy=n.y-p.y,c=Math.cos(yaw),sn=Math.sin(yaw);cam.x-=(c*dx+sn*dy/e2)/s;cam.y-=(-sn*dx+c*dy/e2)/s;moved+=Math.abs(dx)+Math.abs(dy)}
+ else if(pts.size===1){const s=sc();cam.x-=(n.x-p.x)/s;cam.y-=(n.y-p.y)/(s*tc());moved+=Math.abs(n.x-p.x)+Math.abs(n.y-p.y)}
  pts.set(e.pointerId,n);
- if(pts.size===2&&pinch){const[a,b]=[...pts.values()];cam.k=clampK(pinch.k*Math.hypot(a.x-b.x,a.y-b.y)/pinch.d);const s=sc();cam.x=pinch.w.x-((a.x+b.x)/2-vw/2)/s;cam.y=pinch.w.y-((a.y+b.y)/2-vh/2)/s}
+ if(pts.size===2&&pinch){const[a,b]=[...pts.values()];cam.k=clampK(pinch.k*Math.hypot(a.x-b.x,a.y-b.y)/pinch.d);const s=sc();cam.x=pinch.w.x-((a.x+b.x)/2-vw/2)/s;cam.y=pinch.w.y-((a.y+b.y)/2-vh/2)/(s*tc())}
  clampCam();req()});
-const up=e=>{const p=pts.get(e.pointerId);if(!p)return;pts.delete(e.pointerId);if(pts.size<2)pinch=null;if(!pts.size&&!wasPinch&&moved<8&&e.type==='pointerup')tap(p.x,p.y)};
+const up=e=>{if(orbit&&e.pointerId===orbit.id){orbit=null;return}const p=pts.get(e.pointerId);if(!p)return;pts.delete(e.pointerId);if(pts.size<2)pinch=null;if(!pts.size&&!wasPinch&&moved<8&&e.type==='pointerup')tap(p.x,p.y)};
 cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
 cv.addEventListener('wheel',e=>{e.preventDefault();const p=pos(e);zoomAt(p.x,p.y,Math.exp(-e.deltaY*(e.ctrlKey?.01:.0018)))},{passive:false});
 cv.addEventListener('dblclick',e=>{const p=pos(e);zoomAt(p.x,p.y,2)});
-cv.addEventListener('keydown',e=>{const s=sc(),d=80/s;const m={ArrowLeft:[-d,0],ArrowRight:[d,0],ArrowUp:[0,-d],ArrowDown:[0,d]}[e.key];if(m){cam.x+=m[0];cam.y+=m[1];clampCam();req();e.preventDefault()}else if(e.key==='+'||e.key==='=')zoomAt(vw/2,vh/2,1.4);else if(e.key==='-')zoomAt(vw/2,vh/2,1/1.4)});
+cv.addEventListener('keydown',e=>{const s=sc(),d=80/s;const m={ArrowLeft:[-d,0],ArrowRight:[d,0],ArrowUp:[0,-d],ArrowDown:[0,d]}[e.key];if(m){cam.x+=m[0];cam.y+=m[1];clampCam();req();e.preventDefault()}else if(e.key==='+'||e.key==='=')zoomAt(vw/2,vh/2,1.4);else if(e.key==='-')zoomAt(vw/2,vh/2,1/1.4);else if((e.key==='q'||e.key==='e')&&tilt>0){yaw+=e.key==='q'?-.15:.15;set3d(tilt*180/Math.PI,lift)}});
 mm.addEventListener('click',e=>{const r=mm.getBoundingClientRect();flyTo((e.clientX-r.left)/r.width*W,(e.clientY-r.top)/r.height*H,cam.k)});
 $('#zin').onclick=()=>flyTo(cam.x,cam.y,cam.k*1.8);$('#zout').onclick=()=>flyTo(cam.x,cam.y,cam.k/1.8);$('#zhome').onclick=()=>flyTo(W/2,H/2,1);
 function tap(sx,sy){
- if(!P)return;const s=sc(),ox=vw/2-cam.x*s,oy=vh/2-cam.y*s,w=toWorld(sx,sy),inR=(p,r)=>p.x>=r.x&&p.y>=r.y&&p.x<=r.x+r.w&&p.y<=r.y+r.h;
+ if(!P)return;
+ if(tilt>0){let b=null,bd=26*26;for(const f of P.files){if(f.off)continue;const[x,y]=proj3(f.x,f.y,zOf(f.repo)+heightAt(f.x,f.y)+2),d=(x-sx)**2+(y-sy)**2;if(d<bd){bd=d;b=f}}if(b)onPick(b);return}const s=sc(),ox=vw/2-cam.x*s,oy=vh/2-cam.y*s,w=toWorld(sx,sy),inR=(p,r)=>p.x>=r.x&&p.y>=r.y&&p.x<=r.x+r.w&&p.y<=r.y+r.h;
  const near=(list,R)=>{let b=null,bd=R*R;for(const f of list){const dx=f.x*s+ox-sx,dy=f.y*s+oy-sy,d=dx*dx+dy*dy;if(d<bd){bd=d;b=f}}return b};
  const live=l=>histOn?l.filter(f=>!f.off):l;
  if(cam.k<1.8){const lm=near(live([...P.entries,...P.hubs]),20);if(lm){onPick(lm);return}const d=P.dirs.find(d=>d.depth===1&&inR(w,d.rect));if(d){flyTo(d.rect.x+d.rect.w/2,d.rect.y+d.rect.h/2,Math.min(W/d.rect.w,H/d.rect.h)*.9);return}}
