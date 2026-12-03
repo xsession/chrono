@@ -518,13 +518,13 @@ around it the way you find your way around a place:
   live as files change.
 - **3D view** (under the map's options): tilt the map (up to 85°) and the
   landscape becomes real terrain: hills rise with the code in them, valleys
-  and coasts drop away. Drag with the **middle mouse button** to orbit freely
+  and coasts drop away, and the level lines stay on the slopes. Drag with the **middle mouse button** to orbit freely
   (left/right turns, up/down tilts; it also starts from the flat map), or
   press Q / E to turn; the left button pans and the wheel zooms. Submodules
   can be moved up (+) or down (−) along the Z axis, each nesting level one
   step further: seen from straight above nothing changes, tilted each
   submodule is its own plate floating above the project or sunk into a pit
-  below it, with posts down to where it sits. File dots, landmarks, labels,
+  below it. File dots, landmarks, labels,
   the selected file's roads and the heatmap sit on the terrain, and clicking
   picks files where they are drawn. The terrain is drawn with WebGL; where
   WebGL is missing, a simpler software renderer draws the same view. *Flat*

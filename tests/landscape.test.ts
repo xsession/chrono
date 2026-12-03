@@ -132,6 +132,7 @@ ok(/testEntries/.test(script) && /function testStar/.test(script), "test entry p
 ok(/type==='recent'/.test(script) && /id="heat"/.test(page) && /id="heatK"/.test(page), "heatmap overlay: switch, strength and recent-changes message");
 ok(/id="tilt"/.test(page) && /id="lift"/.test(page) && /function draw3d/.test(script) && /if\(tilt>0\)\{draw3d\(\);return\}/.test(script), "3D view: tilt, submodule lift/sink and the tilted renderer");
 ok(/getContext\('webgl'/.test(script) && /function softRender/.test(script) && /e\.button===1/.test(script) && /function glCamera/.test(script), "3D terrain: WebGL mesh, software fallback, middle-button orbit camera");
+ok(/function terrTexture/.test(script) && /for\(const c of iso1\)\{g\.strokeStyle/.test(script) && /segs\.push/.test(script), "3D terrain keeps the level lines (texture for WebGL, segments for the fallback)");
 ok(/id="histBtn"/.test(page) && /id="hslide"/.test(page) && /type==='history'/.test(script) && /toChrono\(\{type:'history'\}\)/.test(script), "history slider: button, slider and history request");
 ok(/id="heatSlide"/.test(page) && /id="heatNum"/.test(page) && /id="heatUnit"/.test(page) && /id="heatEnd"/.test(page) && /data-w="36500"/.test(page), "heatmap window: slider, presets, exact length and end date");
 new Function(script); checks += 1; // parses

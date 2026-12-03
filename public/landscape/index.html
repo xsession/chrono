@@ -588,7 +588,7 @@ function glMesh(){
  const idx=[];for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){const a=j*nx+i,b=a+1,c=a+nx,d=c+1;if(lift&&!(lay[a]===lay[b]&&lay[a]===lay[c]&&lay[a]===lay[d]))continue;idx.push(a,c,b,b,c,d)}
  const put=(buf,data,kind=g.ARRAY_BUFFER)=>{g.bindBuffer(kind,buf);g.bufferData(kind,data,g.STATIC_DRAW)};
  put(X.bp,pos);put(X.buv,uv);put(X.bn,nr);put(X.bi,new Uint16Array(idx),g.ELEMENT_ARRAY_BUFFER);X.count=idx.length;
- g.bindTexture(g.TEXTURE_2D,X.tex);g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,false);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,terr);
+ g.bindTexture(g.TEXTURE_2D,X.tex);g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL,false);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,terrTexture());
  for(const[pn,pv]of[[g.TEXTURE_MIN_FILTER,g.LINEAR],[g.TEXTURE_MAG_FILTER,g.LINEAR],[g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE],[g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE]])g.texParameteri(g.TEXTURE_2D,pn,pv);
 }
 const mat=(a,b)=>{const o=new Float32Array(16);for(let i=0;i<4;i++)for(let j=0;j<4;j++){let v=0;for(let k=0;k<4;k++)v+=a[k*4+j]*b[i*4+k];o[i*4+j]=v}return o};
@@ -606,6 +606,16 @@ function glCamera(){
  const proj=new Float32Array([f/a,0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0]);
  MVP=mat(proj,view);
 }
+/* The painted terrain at a higher resolution with the level lines and the
+   coast drawn in, so they lie on the 3D slopes (and hills hide them). */
+let TEXC=null;
+function terrTexture(){
+ const w=2048,h=Math.round(w*H/W);TEXC=TEXC||document.createElement('canvas');TEXC.width=w;TEXC.height=h;
+ const g=TEXC.getContext('2d');g.setTransform(w/W,0,0,h/H,0,0);g.imageSmoothingEnabled=true;g.drawImage(terr,0,0,W,H);g.lineJoin='round';g.lineCap='round';
+ for(const c of iso1){g.strokeStyle=C.contour+(c.idx?.8:.5)+')';g.lineWidth=c.idx?1.3:.75;g.stroke(c.p)}
+ g.strokeStyle=C.soft+'.55)';g.lineWidth=1.3;g.stroke(coast);
+ return TEXC;
+}
 /* Without WebGL: a coarser mesh drawn as shaded triangles, far ones first. */
 let SOFT=null;
 function softMesh(){
@@ -621,7 +631,15 @@ function softMesh(){
   const cxp=(ax+P3d[b*3]+P3d[c*3])/3+W/2,czp=(az+P3d[b*3+2]+P3d[c*3+2])/3+H/2,gi=Math.max(0,Math.min(GW-1,Math.floor(cxp/W*GW))),gj=Math.max(0,Math.min(GH-1,Math.floor(czp/H*GH))),o=(gj*GW+gi)*4;
   tris.push({a,b,c,col:`rgb(${Math.min(255,px[o]*sh)|0},${Math.min(255,px[o+1]*sh)|0},${Math.min(255,px[o+2]*sh)|0})`})};
  for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){const a=j*nx+i,b=a+1,c=a+nx,d=c+1;add(a,c,b);add(b,c,d)}
- SOFT={key,P3d,tris,V};return SOFT;
+ /* Level lines: marching squares on this grid, each segment at its own height. */
+ const segs=[],gx=v=>P3d[v*3],gz=v=>P3d[v*3+2],h0=v=>hh[v]/HSC;
+ let n=0;for(let lv=.16;lv<1;lv+=.08,n++){const idx=n%4===3,col=C.contour+(idx?.8:.5)+')',lw=idx?1.2:.7;
+  for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){const a=j*nx+i,b=a+1,d=a+nx,c=d+1;if(lift&&!(lay[a]===lay[b]&&lay[a]===lay[c]&&lay[a]===lay[d]))continue;
+   const va=h0(a),vb=h0(b),vc=h0(c),vd=h0(d),k=(va>lv?8:0)|(vb>lv?4:0)|(vc>lv?2:0)|(vd>lv?1:0);if(k===0||k===15)continue;
+   const y=lv*HSC+zOf(P.repos[lay[a]])+.8,e=(p,q,vp,vq)=>{const t=(lv-vp)/(vq-vp);return[gx(p)+(gx(q)-gx(p))*t,y,gz(p)+(gz(q)-gz(p))*t]};
+   const T=()=>e(a,b,va,vb),R=()=>e(b,c,vb,vc),B=()=>e(d,c,vd,vc),L=()=>e(a,d,va,vd),put=(u,v)=>segs.push({u,v,col,lw});
+   switch(k){case 1:case 14:put(L(),B());break;case 2:case 13:put(B(),R());break;case 3:case 12:put(L(),R());break;case 4:case 11:put(T(),R());break;case 6:case 9:put(T(),B());break;case 7:case 8:put(L(),T());break;case 5:put(L(),T());put(B(),R());break;case 10:put(T(),R());put(L(),B());break}}}
+ SOFT={key,P3d,tris,segs,V};return SOFT;
 }
 function softRender(){
  const M=softMesh(),m=MVP,sx=new Float32Array(M.V),sy=new Float32Array(M.V),sw=new Float32Array(M.V);
@@ -629,8 +647,15 @@ function softRender(){
  cx.setTransform(dpr,0,0,dpr,0,0);cx.fillStyle=rgb(C.sea);cx.fillRect(0,0,vw,vh);
  const vis=M.tris.filter(t=>sw[t.a]>0&&sw[t.b]>0&&sw[t.c]>0);
  for(const t of vis)t.d=sw[t.a]+sw[t.b]+sw[t.c];
- vis.sort((p,q)=>q.d-p.d);cx.lineWidth=.8;cx.lineJoin='round';
- for(const t of vis){cx.beginPath();cx.moveTo(sx[t.a],sy[t.a]);cx.lineTo(sx[t.b],sy[t.b]);cx.lineTo(sx[t.c],sy[t.c]);cx.closePath();cx.fillStyle=t.col;cx.strokeStyle=t.col;cx.fill();cx.stroke()}
+ const pr=q=>{const w=m[3]*q[0]+m[7]*q[1]+m[11]*q[2]+m[15];return[((m[0]*q[0]+m[4]*q[1]+m[8]*q[2]+m[12])/w+1)/2*vw,(1-(m[1]*q[0]+m[5]*q[1]+m[9]*q[2]+m[13])/w)/2*vh,w]};
+ /* Segments sort as a touch nearer than the ground they lie on. */
+ const lines=[];for(const g of M.segs){const a=pr(g.u),b=pr(g.v);if(a[2]<=0||b[2]<=0)continue;lines.push({line:true,a,b,col:g.col,lw:g.lw,d:(a[2]+b[2])*1.5*.995})}
+ const all=vis.concat(lines).sort((p,q)=>q.d-p.d);cx.lineJoin='round';cx.lineCap='round';
+ /* Runs of segments in one style become one stroke. */
+ let run=null;const flush=()=>{if(run){cx.strokeStyle=run.col;cx.lineWidth=run.lw;cx.stroke();run=null}};
+ for(const t of all){if(t.line){if(!run||run.col!==t.col||run.lw!==t.lw){flush();run={col:t.col,lw:t.lw};cx.beginPath()}cx.moveTo(t.a[0],t.a[1]);cx.lineTo(t.b[0],t.b[1]);continue}
+  flush();cx.lineWidth=.8;cx.beginPath();cx.moveTo(sx[t.a],sy[t.a]);cx.lineTo(sx[t.b],sy[t.b]);cx.lineTo(sx[t.c],sy[t.c]);cx.closePath();cx.fillStyle=t.col;cx.strokeStyle=t.col;cx.fill();cx.stroke()}
+ flush();
 }
 function glRender(){
  const X=GLX,g=X.g,w=Math.round(vw*dpr),h=Math.round(vh*dpr);if(glcv.width!==w||glcv.height!==h){glcv.width=w;glcv.height=h}
@@ -652,10 +677,6 @@ function draw3d(){
  glCamera();
  if(real){cx.clearRect(0,0,vw,vh);glRender()}else{glcv.hidden=true;softRender()}
  cx.setTransform(dpr,0,0,dpr,0,0);
- /* Posts from each moved layer down to where it sits on the map. */
- cx.setLineDash([4,4]);cx.lineWidth=1.2;cx.strokeStyle=C.terrLine;cx.globalAlpha=.7;
- for(const l of list){if(!l.z||!l.r||!l.r.bb)continue;const b=l.r.bb;for(const[x,y]of[[b.x,b.y],[b.x+b.w,b.y],[b.x,b.y+b.h],[b.x+b.w,b.y+b.h]]){const a=proj3(x,y,0),t=proj3(x,y,l.z);cx.beginPath();cx.moveTo(a[0],a[1]);cx.lineTo(t[0],t[1]);cx.stroke()}}
- cx.setLineDash([]);cx.globalAlpha=1;
  const on=(x,y)=>x>-20&&y>-20&&x<vw+20&&y<vh+20,P3=f=>proj3(f.x,f.y,zOf(f.repo)+heightAt(f.x,f.y)+2);
  if(heatOn&&REC&&P.heat&&mode!=='run'){const hc=heatCol();for(const f of P.files){const v=P.heat[f.id];if(!v||f.off)continue;const[x,y]=P3(f);if(!on(x,y))continue;const R=Math.max(6,f.r*s*(1+.9*v)),c=hc(v),g=cx.createRadialGradient(x,y,0,x,y,R);g.addColorStop(0,`rgba(${c},${(heatK*(.3+.6*v)).toFixed(3)})`);g.addColorStop(1,`rgba(${c},0)`);cx.fillStyle=g;cx.beginPath();cx.arc(x,y,R,0,7);cx.fill()}}
  cx.fillStyle=C.soft+'.7)';
