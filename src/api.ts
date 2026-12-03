@@ -165,7 +165,7 @@ const READ_ROUTES = new Set([
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
   "repository_operation_state", "undo_state", "last_commit_message", "commit_offset", "diff_commit_files",
-  "submodule_tree", "file_diff_side", "stash_files", "commit_signatures", "search_advanced",
+  "submodule_tree", "file_diff_side", "stash_files", "stash_file_diff", "commit_signatures", "search_advanced",
   "fork_point", "predict_conflicts", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
   "landscape_recent", "fork_tree",
 ]);
@@ -435,6 +435,7 @@ export const api = {
   applyLines: (path: string, file: string, mode: LineMode, selection: Array<{ hunk: number; lines: number[] }>, fingerprint: string | null) =>
     invoke<CommandResult>("apply_lines", { path, file, mode, selection, fingerprint }),
   stashFiles: (path: string, ref: string) => invoke<StashFile[]>("stash_files", { path, ref }),
+  stashFileDiff: (path: string, ref: string, file: string, untracked: boolean) => invoke<RevisionDiff>("stash_file_diff", { path, ref, file, untracked }),
 
   // Roadmap Tier 1
   signatures: (path: string, commits: string[]) => invoke<SignatureInfo[]>("commit_signatures", { path, commits }),

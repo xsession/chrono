@@ -14,6 +14,7 @@ import { AppError, invalidError } from "./lib/errors.ts";
 import { workspacesFile } from "./workspaces.ts";
 import { commitSubmodules, submodulesOf } from "./nestedCommit.ts";
 import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
+import { diffRevisions, type RevisionDiff } from "./repo.ts";
 import { attachDetachedSubmodules, initializedSubmodules, pushFailureHint, submoduleBulk, unpublishedDetached, withAttachedSubmodules } from "./submodules.ts";
 
 /** Run with live output when a stream id is supplied; throws like `checked`. */
@@ -756,6 +757,15 @@ export async function stashFiles(inputPath: string, ref: string): Promise<StashF
   const untracked = await runGit(inputPath, ["ls-tree", "-r", "--name-only", `${ref}^3`]);
   if (untracked.code === 0) for (const file of untracked.stdout.split(/\r?\n/).filter(Boolean)) files.push({ path: file, additions: null, deletions: null, untracked: true });
   return files;
+}
+
+/** One file of a stash: its stashed changes against the commit it was stashed
+ *  from, or (untracked files, kept in the stash's third parent) all of it. */
+export async function stashFileDiff(inputPath: string, ref: string, file: string, untracked: boolean): Promise<RevisionDiff> {
+  if (!/^stash@\{\d+\}$/.test(ref)) throw invalidError("invalid stash ref");
+  const sha = async (revision: string) => (await checkedStdout(inputPath, ["rev-parse", "--verify", "-q", `${revision}^{commit}`])).trim();
+  if (untracked) return diffRevisions(inputPath, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", await sha(`${ref}^3`), file);
+  return diffRevisions(inputPath, await sha(`${ref}^1`), await sha(ref), file);
 }
 
 // ---------------------------------------------------------------------------

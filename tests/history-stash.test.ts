@@ -53,5 +53,16 @@ const rest = await repositoryHistoryPage(repo, 50, first.nextCursor);
 const seen = new Set([...first.commits, ...rest.commits].map((commit) => commit.id));
 ok(seen.size === 3 && seen.has(stash) && !seen.has(index), "pages together show every visible commit once");
 
+// What a stash holds: its files and each file's diff (Stashes view).
+const { stashFiles, stashFileDiff } = await import("../server/src/gkOps.ts");
+const files = await stashFiles(repo, "stash@{0}");
+ok(files.some((file) => file.path === "a.txt" && !file.untracked && file.additions === 1 && file.deletions === 1) && files.some((file) => file.path === "new.txt" && file.untracked), "a stash lists its changed and untracked files");
+const changed = await stashFileDiff(repo, "stash@{0}", "a.txt", false);
+const lines = changed.hunks.flatMap((hunk) => hunk.lines.map((line) => `${line.kind}:${line.text}`));
+ok(lines.includes("del:2") && lines.includes("add:4"), `a tracked file's diff is against the commit it was stashed from (${lines.join(" ")})`);
+const fresh = await stashFileDiff(repo, "stash@{0}", "new.txt", true);
+ok(fresh.hunks.flatMap((hunk) => hunk.lines).every((line) => line.kind === "add") && fresh.additions === 1, "an untracked file shows as all added");
+await assert.rejects(() => stashFileDiff(repo, "HEAD; rm -rf /", "a.txt", false), /invalid stash ref/); checks += 1;
+
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(`stash history: ${checks} checks passed`);

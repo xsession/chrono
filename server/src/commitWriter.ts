@@ -10,6 +10,8 @@ import { repoInstructions } from "./features.ts";
 import { invalidError } from "./lib/errors.ts";
 import { repositoryRoot, runGit } from "./lib/git.ts";
 import { aiComplete, AiUnavailableError, readStored } from "./ai.ts";
+import { submodulesOf } from "./nestedCommit.ts";
+import path from "node:path";
 
 export type CommitDraftMode = "auto" | "rules" | "ollama";
 
@@ -26,6 +28,8 @@ export interface StagedFileDraft {
   additions: number | null;
   deletions: number | null;
   binary: boolean;
+  /** A submodule pointer (gitlink), not file content. */
+  submodule?: boolean;
 }
 
 export interface CommitDraft {
@@ -96,27 +100,67 @@ function parseNumstat(output: string): Map<string, { additions: number | null; d
   return result;
 }
 
-async function stagedSnapshot(root: string): Promise<{ files: StagedFileDraft[]; diff: string; truncatedDiff: boolean; stat: string }> {
-  const quiet = await runGit(root, ["diff", "--cached", "--quiet", "--"]);
-  if (quiet.code === 0) throw invalidError("no staged changes to describe");
-  if (quiet.code !== 1) throw new Error(quiet.stderr.trim() || "could not inspect staged changes");
+type Staged = { files: StagedFileDraft[]; diffs: string[]; stats: string[]; pointers: string[] };
+const ZERO = /^0+$/;
 
-  const [names, stats, diff] = await Promise.all([
-    runGit(root, ["diff", "--cached", "--name-status", "-z", "--"]),
-    runGit(root, ["diff", "--cached", "--numstat", "--"]),
-    runGit(root, ["diff", "--cached", "--no-ext-diff", "--unified=0", "--"]),
-  ]);
-  if (names.code !== 0 || stats.code !== 0 || diff.code !== 0) {
-    throw new Error(names.stderr.trim() || stats.stderr.trim() || diff.stderr.trim() || "could not read staged changes");
+/** Staged changes of `dir` and of every submodule below it (Chrono stages
+ *  inside a submodule when you stage it from the parent, and the parent's
+ *  own index only changes at commit time). Paths carry the submodule prefix.
+ *  Staged submodule pointers come with the subjects of the commits they bring. */
+async function collectStaged(dir: string, prefix: string, depth: number, out: Staged): Promise<void> {
+  const quiet = await runGit(dir, ["diff", "--cached", "--quiet", "--ignore-submodules=none", "--"]);
+  if (quiet.code !== 0 && quiet.code !== 1) {
+    if (!prefix) throw new Error(quiet.stderr.trim() || "could not inspect staged changes");
+    return;
   }
+  if (quiet.code === 1) {
+    const base = ["diff", "--cached", "--ignore-submodules=none"];
+    const [names, stats, diff, raw] = await Promise.all([
+      runGit(dir, [...base, "--name-status", "-z", "--"]),
+      runGit(dir, [...base, "--numstat", "--"]),
+      runGit(dir, [...base, "--no-ext-diff", "--unified=0", `--src-prefix=a/${prefix}`, `--dst-prefix=b/${prefix}`, "--"]),
+      runGit(dir, [...base, "--raw", "-z", "--no-abbrev", "--"]),
+    ]);
+    if (names.code !== 0 || stats.code !== 0 || diff.code !== 0) {
+      throw new Error(names.stderr.trim() || stats.stderr.trim() || diff.stderr.trim() || "could not read staged changes");
+    }
+    const statMap = parseNumstat(stats.stdout);
+    for (const file of parseNameStatus(names.stdout)) {
+      const stat = statMap.get(file.path) ?? { additions: null, deletions: null, binary: false };
+      out.files.push({ ...file, path: prefix + file.path, ...stat });
+    }
+    out.diffs.push(diff.stdout);
+    out.stats.push(stats.stdout.split("\n").filter(Boolean).map((line) => line.replace(/^(\S+\t\S+\t)/, `$1${prefix}`)).join("\n"));
+    const tokens = raw.stdout.split("\0");
+    for (let index = 0; index + 1 < tokens.length; index += 2) {
+      const [oldMode, newMode, oldSha, newSha] = tokens[index].replace(/^:/, "").split(" ");
+      if (oldMode !== "160000" && newMode !== "160000") continue;
+      const sub = tokens[index + 1];
+      const where = prefix + sub;
+      const entry = out.files.find((file) => file.path === where);
+      if (entry) Object.assign(entry, { submodule: true, additions: null, deletions: null, binary: false });
+      if (!newSha || ZERO.test(newSha)) { out.pointers.push(`Submodule ${where} is removed.`); continue; }
+      const range = !oldSha || ZERO.test(oldSha) ? newSha : `${oldSha}..${newSha}`;
+      const log = await runGit(path.join(dir, sub), ["log", "--format=%s", "-n", "30", range]);
+      const subjects = log.code === 0 ? log.stdout.split("\n").filter(Boolean) : [];
+      const head = ZERO.test(oldSha ?? "") ? `Submodule ${where} is added at ${newSha.slice(0, 8)}` : `Submodule ${where} moves from ${oldSha.slice(0, 8)} to ${newSha.slice(0, 8)}`;
+      out.pointers.push(subjects.length ? `${head}, bringing these commits (newest first):\n${subjects.map((subject) => `  - ${subject}`).join("\n")}` : `${head}.`);
+    }
+  }
+  if (depth >= 4) return;
+  for (const sub of await submodulesOf(dir)) await collectStaged(path.join(dir, sub), `${prefix}${sub}/`, depth + 1, out);
+}
 
-  const statMap = parseNumstat(stats.stdout);
-  const files = parseNameStatus(names.stdout).map((file) => {
-    const stat = statMap.get(file.path) ?? { additions: null, deletions: null, binary: false };
-    return { ...file, ...stat };
-  });
-  const truncatedDiff = diff.stdout.length > MAX_DIFF_CHARS;
-  return { files, diff: diff.stdout.slice(0, MAX_DIFF_CHARS), truncatedDiff, stat: stats.stdout.trim() };
+async function stagedSnapshot(root: string): Promise<{ files: StagedFileDraft[]; diff: string; truncatedDiff: boolean; stat: string; pointers: string[] }> {
+  const staged: Staged = { files: [], diffs: [], stats: [], pointers: [] };
+  await collectStaged(root, "", 0, staged);
+  if (!staged.files.length) throw invalidError("no staged changes to describe");
+  const text = [
+    ...(staged.pointers.length ? ["Submodule updates:", ...staged.pointers, ""] : []),
+    ...staged.diffs,
+  ].join("\n");
+  const truncatedDiff = text.length > MAX_DIFF_CHARS;
+  return { files: staged.files, diff: text.slice(0, MAX_DIFF_CHARS), truncatedDiff, stat: staged.stats.filter(Boolean).join("\n"), pointers: staged.pointers };
 }
 
 function pathLabel(files: StagedFileDraft[]): string {
@@ -143,20 +187,25 @@ function actionFor(files: StagedFileDraft[]): string {
   return "update";
 }
 
-function localRulesDraft(files: StagedFileDraft[], stat: string, style: CommitDraftStyle): { subject: string; body: string } {
+function localRulesDraft(files: StagedFileDraft[], stat: string, style: CommitDraftStyle, pointers: string[] = []): { subject: string; body: string } {
+  if (files.length && files.every((file) => file.submodule)) {
+    const what = files.length === 1 ? `submodule ${files[0].path}` : `submodules ${pathLabel(files)}`;
+    const subject = (style === "conventional" ? `chore: update ${what}` : `Update ${what}`).slice(0, 72);
+    return { subject, body: `${pointers.join("\n")}\n\nReview the staged diff before committing.` };
+  }
   const action = actionFor(files);
   const subject = (style === "conventional"
     ? `${draftType(files, stat)}: ${action} ${pathLabel(files)}`
     : `${action[0].toUpperCase()}${action.slice(1)} ${pathLabel(files)}`)
     .replace(/\s+/g, " ").slice(0, 72).trim();
   const lines = files.slice(0, 8).map((file) => {
-    const counts = file.binary ? "binary" : `+${file.additions ?? 0}/−${file.deletions ?? 0}`;
+    const counts = file.submodule ? "submodule" : file.binary ? "binary" : `+${file.additions ?? 0}/−${file.deletions ?? 0}`;
     return `- ${file.status} ${file.path} (${counts})`;
   });
   if (files.length > 8) lines.push(`- … ${files.length - 8} more files`);
   return {
     subject,
-    body: `Staged changes:\n${lines.join("\n")}\n\nReview the staged diff before committing.`,
+    body: `Staged changes:\n${lines.join("\n")}${pointers.length ? `\n\n${pointers.join("\n")}` : ""}\n\nReview the staged diff before committing.`,
   };
 }
 
@@ -201,7 +250,7 @@ export async function draftCommitMessage(
   const snapshot = await stagedSnapshot(root);
   const style: CommitDraftStyle = options.style === "plain" ? "plain" : "conventional";
   const issueReference = validIssueReference(options.issueReference);
-  const fallback = localRulesDraft(snapshot.files, snapshot.stat, style);
+  const fallback = localRulesDraft(snapshot.files, snapshot.stat, style, snapshot.pointers);
   let draft = fallback;
   let source: CommitDraft["source"] = "local-rules";
   let usedModel: string | null = null;
@@ -244,6 +293,14 @@ export async function draftCommitMessage(
         draft = modelDraft;
         source = answer.source;
         usedModel = answer.model;
+      } else {
+        // Say so, rather than passing the offline rules off as the AI's work.
+        const provider = (await readStored().catch(() => null))?.provider ?? "";
+        if (provider && provider !== "off") {
+          notice = answer
+            ? `The AI model answered, but not with a usable commit message (${answer.text.replace(/\s+/g, " ").slice(0, 120)}).`
+            : "The AI model gave no answer (it timed out, returned an error or an empty reply; Settings → AI assistant → Test shows why).";
+        }
       }
     } catch (error) {
       if (!(error instanceof AiUnavailableError)) throw error;

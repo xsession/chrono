@@ -164,7 +164,10 @@ export function GkWipPanel({ repositoryPath, branch, changes, busy, operationAct
     setDrafting(true);
     try {
       const result = await api.draftCommit(repositoryPath, "auto", undefined, { style: "conventional" });
-      if (result.notice) pushToast(`${result.notice} Drafted with offline rules instead.`, "error", 12000);
+      // Always say who wrote it: an AI draft names the model, a fallback says why.
+      if (result.source !== "local-rules") pushToast(`Drafted by ${aiSourceLabel(result.source, result.model)}`, "success", 3500);
+      else if (result.notice) pushToast(`${result.notice} Drafted with offline rules instead.`, "error", 12000);
+      else pushToast("Drafted with offline rules (the AI assistant is off: Settings → AI assistant).", "info", 5000);
       const [first, ...rest] = result.message.split(/\r?\n/);
       setSummary(first ?? "");
       setDescription(rest.join("\n").replace(/^\n+/, ""));

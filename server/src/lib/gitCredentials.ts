@@ -73,7 +73,11 @@ export function gitCredentialEnv(): Record<string, string> {
  *  submodules (gitTrust.ts). Entries are chained after any GIT_CONFIG_COUNT
  *  already set. */
 export function gitProcessEnv(cwd: string | null | undefined, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
-  const env = { ...gitCredentialEnv() };
+  // Read-only commands (status above all) must not take .git/index.lock or
+  // rewrite the index: Chrono runs them often, and doing so blocks other git
+  // programs and feeds the file watcher (index changed → status again).
+  // Writes (add, commit, …) still take the locks they need.
+  const env: Record<string, string> = { ...gitCredentialEnv(), GIT_OPTIONAL_LOCKS: "0" };
   const extra = trustConfigFor(cwd);
   if (!extra.length) return env;
   let index = Number(env.GIT_CONFIG_COUNT ?? base.GIT_CONFIG_COUNT) || 0;

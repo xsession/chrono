@@ -122,7 +122,7 @@ const READ_ROUTES = new Set([
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
   "repository_operation_state", "undo_state", "last_commit_message", "commit_offset", "diff_commit_files",
-  "submodule_tree", "ci_runs", "ci_latest", "ci_jobs", "ci_log", "ci_workflows", "lfs_status", "lfs_check", "lfs_locks", "repository_trust", "file_diff_side", "stash_files", "commit_signatures", "search_advanced",
+  "submodule_tree", "ci_runs", "ci_latest", "ci_jobs", "ci_log", "ci_workflows", "lfs_status", "lfs_check", "lfs_locks", "repository_trust", "file_diff_side", "stash_files", "stash_file_diff", "commit_signatures", "search_advanced",
   "fork_point", "predict_conflicts", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
   "explorer_list", "explorer_properties", "explorer_diff_files", "explorer_diff_previous", "explorer_file_sides",
   "landscape_recent", "fork_tree",
@@ -523,6 +523,7 @@ const routes: Record<string, Handler> = {
     return lineStaging.applyLines(bodyPath(body), str(body.file, "file"), mode, selection, optStr(body.fingerprint));
   },
   stash_files: (body) => gk.stashFiles(bodyPath(body), str(body.ref, "ref")),
+  stash_file_diff: (body) => gk.stashFileDiff(bodyPath(body), str(body.ref, "ref"), str(body.file, "file"), body.untracked === true),
 
   // TortoiseGit explorer: overlays, context-menu actions, properties, diffs.
   explorer_list: (body) => explorer.listDirectory(bodyPath(body), typeof body.dir === "string" ? body.dir : ""),

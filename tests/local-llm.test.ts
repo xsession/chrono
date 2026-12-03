@@ -154,6 +154,14 @@ await ai.saveAiSettings({ lan: true, lanKey: "net-key" });
 const lanAnswer = await ai.aiComplete({ system: "s", prompt: "p" });
 ok(lanAnswer?.text.includes("host 0.0.0.0") && llm.serverState().lanUrl?.startsWith("http://"), "restarted on 0.0.0.0, with its network address shown");
 ok(llm.serverLog().some((line) => line.includes("--api-key <api key>")) && !llm.serverLog().some((line) => line.includes("net-key")), "the key is passed but never logged");
+// A setting change (GPU layers, port) restarts the running server even
+// without "start automatically", and the earlier one is gone afterwards.
+const oldPort = (await ai.readStored()).port;
+await ai.saveAiSettings({ lan: false, autoStart: false, gpuLayers: 7, port: oldPort + 1 });
+const restarted = await ai.aiComplete({ system: "s", prompt: "p" });
+ok(restarted?.text.includes("ngl 7") && restarted.text.includes("host 127.0.0.1"), `a running server is restarted for new settings, not reported as stopped (${restarted?.text})`);
+const oldAlive = await fetch(`http://127.0.0.1:${oldPort}/health`).then(() => true, () => false);
+ok(!oldAlive, "the earlier llama-server no longer runs (no second copy of the model)");
 await llm.stopLlamaServer();
 ok(llm.serverState().status === "stopped", "stops");
 const storedNow = await ai.readStored();
@@ -171,6 +179,21 @@ const visible = await ai.getAiSettings();
 ok(visible.netKeySaved && visible.lanKeySaved && !JSON.stringify(visible).includes("lan-secret") && !JSON.stringify(visible).includes("net-key"), "keys are saved but never returned");
 await assert.rejects(() => ai.saveAiSettings({ modelsDir: "relative/dir" }), /absolute/); checks += 1;
 await assert.rejects(() => ai.saveAiSettings({ activeModel: "../x.gguf" }), /\.gguf/); checks += 1;
+
+// A commit draft says when the AI gave nothing usable, instead of passing
+// the offline rules off as its work.
+{
+  const { draftCommitMessage } = await import("../server/src/commitWriter.ts");
+  const repo = path.join(temp, "draft-repo");
+  execFileSync("git", ["init", "-q", "-b", "main", repo]);
+  fs.writeFileSync(path.join(repo, "a.ts"), "export const a = 1;\n");
+  execFileSync("git", ["-C", repo, "add", "a.ts"]);
+  await ai.saveAiSettings({ provider: "network", netUrl: "http://127.0.0.1:9" });
+  const silent = await draftCommitMessage(repo, "auto");
+  ok(silent.source === "local-rules" && /gave no answer/.test(silent.notice ?? ""), `an unreachable AI is reported on the draft (${silent.notice})`);
+  await ai.saveAiSettings({ provider: "off" });
+  ok(!(await draftCommitMessage(repo, "auto")).notice, "with the assistant off there is nothing to report");
+}
 
 // 7. Removing the build.
 await llm.removeEngine(engines[0].id);

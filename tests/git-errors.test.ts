@@ -37,4 +37,42 @@ ok(/! \[rejected\] master -> master \(non-fast-forward\)/.test(gitErrorText(push
 ok(gitErrorText("fatal: not a git repository (or any of the parent directories): .git") === "fatal: not a git repository (or any of the parent directories): .git", "a plain error is unchanged");
 ok(gitErrorText("Fetching submodule a\nFetching submodule b") === "Fetching submodule a Fetching submodule b", "with nothing but progress, the last lines are shown rather than nothing");
 
+// Locks held by another git program: explained, retried, and Chrono's own
+// read-only commands no longer take them.
+{
+  const { execFileSync } = await import("node:child_process");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { runGit, checked } = await import("../server/src/lib/git.ts");
+  const message = gitErrorText("fatal: Unable to create '/repo/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository");
+  ok(/Another git program is using this repository right now/.test(message) && /\/repo\/\.git\/index\.lock/.test(message), "a held index.lock is explained, naming the file");
+
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "chrono-lock-")));
+  const env = { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@t" };
+  execFileSync("git", ["init", "-q", "-b", "main", repo], { env });
+  fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
+  execFileSync("git", ["-C", repo, "add", "."], { env }); execFileSync("git", ["-C", repo, "commit", "-qm", "a"], { env });
+  const lock = path.join(repo, ".git", "index.lock");
+  fs.writeFileSync(lock, "");
+  setTimeout(() => fs.rmSync(lock, { force: true }), 400);
+  fs.writeFileSync(path.join(repo, "b.txt"), "b\n");
+  const added = await runGit(repo, ["add", "b.txt"]);
+  ok(added.code === 0 && execFileSync("git", ["-C", repo, "diff", "--cached", "--name-only"], { encoding: "utf8" }).trim() === "b.txt", "git add waits out a lock another process releases");
+
+  fs.writeFileSync(lock, "");
+  const stuck = await checked(repo, ["add", "a.txt"]).then(() => "", (error: Error) => error.message);
+  ok(/Another git program is using this repository/.test(stuck), "a lock that stays is reported clearly after the retries");
+  fs.rmSync(lock, { force: true });
+
+  // Status must not rewrite the index (that fed the watcher and held the lock).
+  const index = path.join(repo, ".git", "index");
+  const touched = new Date(Date.now() + 5000);
+  fs.utimesSync(path.join(repo, "a.txt"), touched, touched);
+  const before = fs.statSync(index).mtimeMs;
+  await runGit(repo, ["status", "--porcelain"]);
+  ok(fs.statSync(index).mtimeMs === before, "Chrono's status leaves the index alone (GIT_OPTIONAL_LOCKS=0)");
+  fs.rmSync(repo, { recursive: true, force: true });
+}
+
 console.log(`git errors: ${checks} checks passed`);

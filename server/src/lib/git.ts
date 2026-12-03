@@ -239,13 +239,30 @@ function execGit(path: string | null, args: string[], extraEnv: Record<string, s
   return run.promise;
 }
 
+/** git could not take a lock another process holds (index.lock, a ref
+ *  lock…): it refused before changing anything, so trying again is safe. */
+export const LOCKED = /Unable to create '[^']+\.lock': File exists|cannot lock ref .*: Unable to create|could not lock config file/i;
+const LOCK_RETRIES = [100, 200, 300, 500, 800, 1200];
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** execGit, retried for a few seconds while another git process holds a lock. */
+async function execGitPatiently(path: string | null, args: string[], extraEnv: Record<string, string>, binary: boolean): Promise<RawOutput> {
+  let output = await execGit(path, args, extraEnv, binary);
+  for (const wait of LOCK_RETRIES) {
+    if (output.code === 0 || output.code === 130 || !LOCKED.test(output.stderr)) break;
+    await pause(wait);
+    output = await execGit(path, args, extraEnv, binary);
+  }
+  return output;
+}
+
 // Run git and always resolve (never reject) with utf8 stdout/stderr and the exit code.
 export async function runGit(
   path: string | null,
   args: string[],
   extraEnv: Record<string, string> = {},
 ): Promise<GitOutput> {
-  const output = await execGit(path, args, extraEnv, false);
+  const output = await execGitPatiently(path, args, extraEnv, false);
   return { stdout: output.stdout as string, stderr: output.stderr, code: output.code };
 }
 
@@ -255,7 +272,7 @@ export async function runGitRaw(
   args: string[],
   extraEnv: Record<string, string> = {},
 ): Promise<{ stdout: Buffer; stderr: string; code: number }> {
-  const output = await execGit(path, args, extraEnv, true);
+  const output = await execGitPatiently(path, args, extraEnv, true);
   return { stdout: Buffer.isBuffer(output.stdout) ? output.stdout : Buffer.from(output.stdout), stderr: output.stderr, code: output.code };
 }
 
@@ -316,6 +333,8 @@ export function gitErrorText(stderr: string): string {
   }
   let text = kept.join(" ").replace(/\s+/g, " ").trim();
   if (/repository not found|repository '[^']*' not found/i.test(text)) text += " — check that URL (a typo in .gitmodules or the remote, or no access to it)";
+  const lock = /Unable to create '([^']+\.lock)': File exists/i.exec(text);
+  if (lock) text = `Another git program is using this repository right now (a fetch or status in another app, an editor, a hook); Chrono waited a few seconds. Try again in a moment. If no git program is running, a crashed one left ${lock[1]} behind: delete that file. (${text.slice(0, 160)})`;
   return text || lines.map((line) => line.trim()).filter(Boolean).slice(-3).join(" ");
 }
 

@@ -5,6 +5,7 @@ import { api } from "../api";
 import { Icon } from "./Icon";
 import { SplitHandle } from "./SplitHandle";
 import { askConfirm } from "./DialogHost";
+import { StashContents } from "./StashContents";
 
 export type WorkflowSection = "worktrees" | "submodules" | "stashes" | "recovery";
 
@@ -38,6 +39,8 @@ export function WorkflowPanel({ section, repositoryPath, onRun, onOpenWorktree, 
   const [worktreePath, setWorktreePath] = useState("");
   const [worktreeRef, setWorktreeRef] = useState("");
   const [stashMessage, setStashMessage] = useState("");
+  /** The stash whose contents are shown (cleared when stash indexes shift). */
+  const [openStash, setOpenStash] = useState<string | null>(null);
   const [outputWidth, setOutputWidth] = useState(360);
   const [worktrees, setWorktrees] = useState<WorktreeSummary[]>([]);
   const [stashes, setStashes] = useState<StashRef[]>([]);
@@ -251,20 +254,31 @@ export function WorkflowPanel({ section, repositoryPath, onRun, onOpenWorktree, 
                 <button className="ux-primary-button" disabled={operationLocked || busy !== null} onClick={async () => {
                   await run("stash_push", stashMessage.trim() ? [stashMessage.trim()] : []);
                   setStashMessage("");
+                  setOpenStash(null);
                   await refreshSection();
                 }}>Stash changes</button>
-                <button className="ux-button" disabled={operationLocked || busy !== null} onClick={async () => { await run("stash_pop"); await refreshSection(); }}>Pop latest</button>
+                <button className="ux-button" disabled={operationLocked || busy !== null} onClick={async () => { await run("stash_pop"); setOpenStash(null); await refreshSection(); }}>Pop latest</button>
               </div>
               <div className="ux-stash-list" aria-label="Stashes">
-                {stashes.map((stash) => <div className="ux-stash-row" key={stash.ref}>
-                  <code title={stash.message}>{stash.ref} · {stash.message}</code>
-                  <span className="ux-card-actions wrap">
+                {stashes.map((stash) => <div
+                  className={`ux-stash-row is-clickable${openStash === stash.ref ? " is-open" : ""}`}
+                  key={stash.ref}
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={openStash === stash.ref}
+                  title="Show what this stash holds"
+                  onClick={() => setOpenStash((current) => (current === stash.ref ? null : stash.ref))}
+                  onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setOpenStash((current) => (current === stash.ref ? null : stash.ref)); } }}
+                >
+                  <code title={stash.message}>{openStash === stash.ref ? "▾" : "▸"} {stash.ref} · {stash.message}</code>
+                  <span className="ux-card-actions wrap" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
                     <button className="ux-refs-action" disabled={operationLocked || busy !== null} onClick={() => void run("stash_apply", [stash.ref]).then(() => refreshSection()).catch(() => undefined)}>Apply</button>
-                    <button className="ux-refs-action ux-refs-action--danger" disabled={operationLocked || busy !== null} onClick={async () => { if (await askConfirm("Drop stash", `Drop ${stash.ref}? This cannot be undone.`, { confirm: "Drop", danger: true })) void run("stash_drop", [stash.ref]).then(() => refreshSection()).catch(() => undefined); }}>Drop</button>
+                    <button className="ux-refs-action ux-refs-action--danger" disabled={operationLocked || busy !== null} onClick={async () => { if (await askConfirm("Drop stash", `Drop ${stash.ref}? This cannot be undone.`, { confirm: "Drop", danger: true })) void run("stash_drop", [stash.ref]).then(() => { setOpenStash(null); return refreshSection(); }).catch(() => undefined); }}>Drop</button>
                   </span>
                 </div>)}
                 {!stashes.length && <span className="ux-help-text">No stashes.</span>}
               </div>
+              {openStash && stashes.some((stash) => stash.ref === openStash) && <StashContents repositoryPath={repositoryPath} stashRef={openStash} />}
             </article>
           </div>
         )}

@@ -47,7 +47,22 @@ setInterval(() => {
 }, 60 * 1000).unref();
 
 /** Spawn git, mirroring stdout/stderr into the stream as it arrives. */
-export function runGitStreaming(cwd: string, args: string[], streamId: string, extraEnv: Record<string, string> = {}): Promise<{ stdout: string; stderr: string; code: number }> {
+const LOCK_HELD = /Unable to create '[^']+\.lock': File exists|cannot lock ref .*: Unable to create|could not lock config file/i;
+
+/** Streams a git command; while another git process holds a lock it is
+ *  retried for a few seconds (git refused before changing anything). */
+export async function runGitStreaming(cwd: string, args: string[], streamId: string, extraEnv: Record<string, string> = {}): Promise<{ stdout: string; stderr: string; code: number }> {
+  let out = await runGitStreamingOnce(cwd, args, streamId, extraEnv);
+  for (const wait of [200, 400, 800, 1200]) {
+    if (out.code === 0 || !LOCK_HELD.test(out.stderr)) break;
+    appendStream(streamId, `(another git program holds a lock in this repository; trying again in ${wait} ms)\n`);
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    out = await runGitStreamingOnce(cwd, args, streamId, extraEnv);
+  }
+  return out;
+}
+
+function runGitStreamingOnce(cwd: string, args: string[], streamId: string, extraEnv: Record<string, string> = {}): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve) => {
     const startedAt = new Date().toISOString();
     const start = performance.now();

@@ -344,9 +344,16 @@ interface Running {
   status: "starting" | "ready";
   startedAt: string;
   ready: Promise<void>;
+  /** The command-line settings it was started with: any change restarts it. */
+  signature: string;
 }
 
 let running: Running | null = null;
+/** Every llama-server this backend started and that has not exited yet: a
+ *  new start stops them all, so no earlier copy keeps the model in memory. */
+const spawned = new Set<ChildProcess>();
+const signatureOf = (settings: LlamaSettings, binary: string, modelPath: string, host: string) =>
+  JSON.stringify([binary, modelPath, settings.port, host, settings.contextSize, settings.gpuLayers, settings.lockInRam, settings.lan ? settings.lanKey ?? "" : ""]);
 let lastExit: { at: string; code: number | null; message: string } | null = null;
 const log: string[] = [];
 const LOG_LINES = 400;
@@ -404,9 +411,21 @@ export async function startLlamaServer(settings: LlamaSettings, timeoutMs = 180_
   const modelPath = path.join(settings.modelsDir, settings.activeModel);
   if (!existsSync(modelPath)) throw new AiUnavailableError(`The model ${settings.activeModel} is not in ${settings.modelsDir}.`);
   const host = settings.lan ? "0.0.0.0" : "127.0.0.1";
+  const signature = signatureOf(settings, binary, modelPath, host);
   if (running) {
-    if (running.binary === binary && running.modelPath === modelPath && running.port === settings.port && running.host === host) return running.ready;
+    if (running.signature === signature) return running.ready;
     await stopLlamaServer();
+  }
+  // Earlier servers this backend started that are somehow still alive.
+  for (const old of [...spawned]) {
+    if (old.exitCode !== null || old.signalCode !== null) { spawned.delete(old); continue; }
+    addLog(`stopping an earlier llama-server (pid ${old.pid})`);
+    const gone = new Promise<void>((resolve) => old.once("exit", () => resolve()));
+    old.kill();
+    const timer = setTimeout(() => old.kill("SIGKILL"), 5000);
+    await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 6000))]);
+    clearTimeout(timer);
+    spawned.delete(old);
   }
   if (await healthy(settings.port)) throw new AiUnavailableError(`Port ${settings.port} is already in use by another server; choose another port.`);
   const args = ["-m", modelPath, "--host", host, "--port", String(settings.port), "-c", String(settings.contextSize)];
@@ -427,8 +446,10 @@ export async function startLlamaServer(settings: LlamaSettings, timeoutMs = 180_
   const child = spawn(binary, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   child.stdout?.on("data", (chunk) => addLog(String(chunk)));
   child.stderr?.on("data", (chunk) => addLog(String(chunk)));
-  const state: Running = { child, watchdog: child.pid ? startWatchdog(child.pid) : null, binary, modelPath, port: settings.port, host, status: "starting", startedAt: new Date().toISOString(), ready: Promise.resolve() };
+  const state: Running = { child, watchdog: child.pid ? startWatchdog(child.pid) : null, binary, modelPath, port: settings.port, host, status: "starting", startedAt: new Date().toISOString(), ready: Promise.resolve(), signature };
   running = state;
+  spawned.add(child);
+  child.once("exit", () => spawned.delete(child));
   const exited = new Promise<number | null>((resolve) => {
     child.on("error", (error) => { addLog(`could not start ${binary}: ${error.message}`); resolve(-1); });
     child.on("exit", (code) => resolve(code));
@@ -468,11 +489,14 @@ export async function stopLlamaServer(): Promise<void> {
 export async function ensureLlamaServer(settings: LlamaSettings): Promise<string> {
   const host = settings.lan ? "0.0.0.0" : "127.0.0.1";
   const modelPath = path.join(settings.modelsDir, settings.activeModel);
-  if (running && running.port === settings.port && running.modelPath === modelPath && running.host === host) {
+  const binary = await resolveBinary(settings);
+  if (running && binary && running.signature === signatureOf(settings, binary, modelPath, host)) {
     await running.ready;
     return `http://127.0.0.1:${settings.port}`;
   }
-  if (!settings.autoStart) throw new AiUnavailableError("llama-server is not running: start it in Settings → AI assistant (or turn on starting it automatically).");
+  // A server started earlier with other settings is restarted with the new
+  // ones; only when none runs does "start automatically" decide.
+  if (!running && !settings.autoStart) throw new AiUnavailableError("llama-server is not running: start it in Settings → AI assistant (or turn on starting it automatically).");
   await startLlamaServer(settings);
   return `http://127.0.0.1:${settings.port}`;
 }
