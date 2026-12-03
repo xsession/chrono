@@ -398,9 +398,10 @@ const routes: Record<string, Handler> = {
     }),
   pull_repository: (body) => {
     const mode = typeof body.mode === "string" ? body.mode : "ff-only";
-    if (mode !== "fetch" && mode !== "ff" && mode !== "ff-only" && mode !== "rebase") throw new AppError("invalid", "pull mode must be fetch, ff, ff-only or rebase");
+    if (mode !== "fetch" && mode !== "ff" && mode !== "ff-only" && mode !== "rebase" && mode !== "keep-submodules") throw new AppError("invalid", "invalid pull mode");
     const recurse = body.recurseSubmodules === true;
-    return gk.journaled(bodyPath(body), `Pull (${mode}${recurse ? ", with submodules" : ""})`, "keep", () => gk.pull(bodyPath(body), mode, validStreamId(body.streamId), recurse));
+    const label = mode === "keep-submodules" ? "Pull and keep local submodules" : `Pull (${mode}${recurse ? ", with submodules" : ""})`;
+    return gk.journaled(bodyPath(body), label, "keep", () => gk.pull(bodyPath(body), mode, validStreamId(body.streamId), recurse));
   },
   push_repository: (body) =>
     gk.push(bodyPath(body), { remote: optStr(body.remote), branch: optStr(body.branch), force: body.force === true, setUpstream: body.setUpstream === true, tags: body.tags === true, recurseSubmodules: body.recurseSubmodules === true, streamId: validStreamId(body.streamId) }),

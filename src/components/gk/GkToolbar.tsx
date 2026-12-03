@@ -60,6 +60,7 @@ const PULL_LABEL: Record<PullMode, string> = {
   ff: "Pull (fast-forward if possible)",
   "ff-only": "Pull (fast-forward only)",
   rebase: "Pull (rebase)",
+  "keep-submodules": "Pull and keep local submodules",
 };
 
 const NO_REMOTE = "This repository has no remote. Add one with the + next to REMOTE in the left panel.";
@@ -92,10 +93,12 @@ export function GkToolbar(props: Props) {
   };
 
   const pullMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    const items: MenuItem[] = (["fetch", "ff", "ff-only", "rebase"] as PullMode[]).map((mode) => ({
+    const items: MenuItem[] = (Object.keys(PULL_LABEL) as PullMode[]).map((mode) => ({
       id: mode,
       label: PULL_LABEL[mode],
       checked: props.pullMode === mode,
+      disabled: operationActive && mode !== "fetch",
+      hint: mode === "keep-submodules" ? "Fast-forward the parent and keep submodule checkouts and staged pointers" : undefined,
       onSelect: () => { props.onPullModeChange(mode); props.onPull(mode); },
     }));
     items.push(

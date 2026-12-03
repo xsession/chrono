@@ -9,6 +9,7 @@ import path from "node:path";
 import { submoduleAction, submoduleBulk, submoduleForeach, submoduleManifest, submoduleTree, superprojectChain } from "../server/src/submodules.ts";
 import { cloneRepository, repositoryHistoryPage, repositoryStatus } from "../server/src/backend.ts";
 import { pull, push, updateSubmodules } from "../server/src/gkOps.ts";
+import { readStream } from "../server/src/lib/streams.ts";
 
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "chrono-subs-")));
 const env = { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1", HOME: temp, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.file.allow", GIT_CONFIG_VALUE_0: "always" };
@@ -143,17 +144,62 @@ const second = path.join(temp, "second");
 execFileSync("git", ["clone", "-q", path.join(temp, "top.git"), second], { env });
 eq(fs.existsSync(path.join(second, "lib/a/f1.txt")), false, "plain clone leaves submodules empty");
 
+// Local committed and uncommitted submodule work, with a different staged
+// pointer in the superproject. The incoming commit will change that pointer.
+const kept = path.join(temp, "kept");
+execFileSync("git", ["clone", "-q", "--recurse-submodules", path.join(temp, "top.git"), kept], { env });
+git(kept, "config", "submodule.recurse", "true");
+const keptSubmodule = path.join(kept, "lib/a");
+fs.writeFileSync(path.join(keptSubmodule, "local.txt"), "local commit\n");
+git(keptSubmodule, "add", "local.txt");
+git(keptSubmodule, "commit", "-qm", "local submodule commit");
+git(kept, "add", "lib/a");
+const stagedPin = git(kept, "rev-parse", ":lib/a");
+git(keptSubmodule, "commit", "-q", "--allow-empty", "-m", "additional local submodule commit");
+const localSubmoduleHead = git(keptSubmodule, "rev-parse", "HEAD");
+fs.appendFileSync(path.join(keptSubmodule, "f1.txt"), "staged edit\n");
+git(keptSubmodule, "add", "f1.txt");
+fs.appendFileSync(path.join(keptSubmodule, "f1.txt"), "unstaged edit\n");
+fs.writeFileSync(path.join(keptSubmodule, "untracked.txt"), "untracked edit\n");
+const localSubmoduleStatus = git(keptSubmodule, "status", "--porcelain=v1");
+fs.appendFileSync(path.join(kept, "f1.txt"), "conflicting parent edit\n");
+
 // A new submodule commit, recorded in the superproject and pushed in one go.
 fs.writeFileSync(path.join(root, "lib/a/f4.txt"), "four\n");
 git(path.join(root, "lib/a"), "add", "f4.txt");
 git(path.join(root, "lib/a"), "commit", "-qm", "a: add f4");
 git(root, "reset", "-q");
-git(root, "add", "lib/a");
+fs.appendFileSync(path.join(root, "f1.txt"), "incoming parent edit\n");
+git(root, "add", "lib/a", "f1.txt");
 git(root, "commit", "-qm", "bump lib/a");
 await push(root, { recurseSubmodules: true });
 const pinned = git(path.join(root, "lib/a"), "rev-parse", "HEAD");
 eq(git(aBare, "rev-parse", "main"), pinned, "push with submodules publishes the submodule commit first");
 eq(git(path.join(temp, "top.git"), "rev-parse", "main"), git(root, "rev-parse", "HEAD"), "and then the superproject");
+
+const previousKeptHead = git(kept, "rev-parse", "HEAD");
+await assert.rejects(() => pull(kept, "ff-only", null, true), /overwritten by merge:.*lib\/a/);
+checks += 1;
+await assert.rejects(() => pull(kept, "keep-submodules", "keep-failed", true), /overwritten by merge:.*f1\.txt/);
+checks += 1;
+eq(git(kept, "rev-parse", "HEAD"), previousKeptHead, "a blocked pull leaves the superproject at its original commit");
+eq(git(kept, "rev-parse", ":lib/a"), stagedPin, "failed pull restores the exact staged submodule pointer");
+eq(readStream("keep-failed", 0).done, true, "failed pull closes its live output");
+git(kept, "restore", "--", "f1.txt");
+fs.writeFileSync(path.join(kept, "parent-local.txt"), "staged parent edit\n");
+git(kept, "add", "parent-local.txt");
+
+await pull(kept, "keep-submodules", "keep-success", true);
+eq(git(kept, "rev-parse", "HEAD"), git(root, "rev-parse", "HEAD"), "keeping submodules fast-forwards the superproject");
+eq(git(kept, "rev-parse", "HEAD:lib/a"), pinned, "the fetched commit records the incoming submodule pointer");
+eq(git(kept, "rev-parse", ":lib/a"), stagedPin, "the original submodule pointer remains staged");
+eq(git(keptSubmodule, "rev-parse", "HEAD"), localSubmoduleHead, "the local detached submodule commit stays checked out");
+eq(git(keptSubmodule, "status", "--porcelain=v1"), localSubmoduleStatus, "staged, unstaged and untracked submodule edits remain");
+eq(fs.readFileSync(path.join(keptSubmodule, "f1.txt"), "utf8"), "a 1\nstaged edit\nunstaged edit\n", "submodule file contents are preserved");
+eq(git(kept, "show", ":parent-local.txt"), "staged parent edit\n", "unrelated staged files remain staged");
+eq(readStream("keep-success", 0).exitCode, 0, "successful pull finishes its live output");
+await pull(kept, "keep-submodules");
+eq(git(kept, "rev-parse", ":lib/a"), stagedPin, "retry with the same upstream leaves the staged submodule pointer in place");
 
 await pull(second, "ff-only", null, true);
 eq(git(path.join(second, "lib/a"), "rev-parse", "HEAD"), pinned, "pull with submodules checks out the new pin");
@@ -174,6 +220,19 @@ eq(fs.existsSync(path.join(flat, "lib/a/f1.txt")), false, "clone without submodu
 // Bulk Update on a top-level submodule initializes what is nested in it.
 bulk = await submoduleBulk(flat, "update", ["src/infra"]);
 eq([bulk[0].status, fs.existsSync(path.join(flat, "src/infra/lib/mid/lib/leaf/f1.txt"))], ["ok", true], "bulk update initializes nested submodules");
+
+// Incoming files cannot take over a path while a checkout is kept there.
+git(flat, "rm", "-q", "lib/a");
+fs.writeFileSync(path.join(flat, "lib/a"), "incoming regular file\n");
+git(flat, "add", "lib/a");
+git(flat, "commit", "-qm", "Replace lib/a with a file");
+git(flat, "push", "-q");
+const beforeReplacement = git(kept, "rev-parse", "HEAD");
+await assert.rejects(() => pull(kept, "keep-submodules"), /removes or replaces submodules.*lib\/a/);
+checks += 1;
+eq(git(kept, "rev-parse", "HEAD"), beforeReplacement, "a replacement is refused before advancing the branch");
+eq(git(kept, "rev-parse", ":lib/a"), stagedPin, "the blocked replacement keeps the staged pointer");
+eq(git(keptSubmodule, "rev-parse", "HEAD"), localSubmoduleHead, "the blocked replacement keeps the checkout");
 
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(`submodules: ${checks} assertions passed`);

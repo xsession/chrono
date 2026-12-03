@@ -12,7 +12,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { AppError, invalidError } from "./lib/errors.ts";
 import { workspacesFile } from "./workspaces.ts";
-import { commitSubmodules } from "./nestedCommit.ts";
+import { commitSubmodules, submodulesOf } from "./nestedCommit.ts";
 import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
 import { initializedSubmodules, submoduleBulk, unpublishedDetached } from "./submodules.ts";
 
@@ -239,36 +239,121 @@ export async function redo(inputPath: string): Promise<string> {
 // Pull / Push modes (GitKraken toolbar dropdowns)
 // ---------------------------------------------------------------------------
 
-export type PullMode = "fetch" | "ff" | "ff-only" | "rebase";
+export type PullMode = "fetch" | "ff" | "ff-only" | "rebase" | "keep-submodules";
 
-/** Runs git commands one after another on one live-output stream, which is
- *  finished once, after the last step or the first failure. */
-async function streamedSteps(root: string, steps: string[][], streamId: string | null | undefined): Promise<CommandResult> {
-  if (!streamId) {
-    let stdout = "";
-    let stderr = "";
-    for (const args of steps) { const result = await checked(root, args); stdout += result.stdout; stderr += result.stderr; }
-    return { stdout, stderr, exitCode: 0 };
-  }
+async function withGitOutput(
+  root: string,
+  streamId: string | null | undefined,
+  run: (step: (args: string[]) => Promise<void>) => Promise<void>,
+): Promise<CommandResult> {
   let stdout = "";
   let stderr = "";
-  for (const args of steps) {
-    const out = await runGitStreaming(root, args, streamId);
-    stdout += out.stdout;
-    stderr += out.stderr;
-    if (out.code !== 0) {
-      finishStream(streamId, out.code);
-      throw new AppError("command", `git ${args.join(" ")}: ${out.stderr.replace(/\s+/g, " ").trim() || `exit code ${out.code}`}`);
-    }
+  let exitCode = 1;
+  try {
+    await run(async (args) => {
+      if (!streamId) {
+        const out = await checked(root, args);
+        stdout += out.stdout;
+        stderr += out.stderr;
+        return;
+      }
+      const out = await runGitStreaming(root, args, streamId);
+      if (out.code !== 0) {
+        exitCode = out.code;
+        throw new AppError("command", `git ${args.join(" ")}: ${out.stderr.replace(/\s+/g, " ").trim() || `exit code ${out.code}`}`);
+      }
+      stdout += out.stdout;
+      stderr += out.stderr;
+    });
+    exitCode = 0;
+    return { stdout, stderr, exitCode };
+  } finally {
+    if (streamId) finishStream(streamId, exitCode);
   }
-  finishStream(streamId, 0);
-  return { stdout, stderr, exitCode: 0 };
+}
+
+function streamedSteps(root: string, steps: string[][], streamId: string | null | undefined): Promise<CommandResult> {
+  return withGitOutput(root, streamId, async (step) => {
+    for (const args of steps) await step(args);
+  });
+}
+
+const GITLINK_MODE = "160000";
+
+async function changedGitlinks(root: string, revisions: string[]) {
+  const raw = await checkedStdout(root, ["diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", ...revisions, "--"]);
+  const records = raw.split("\0");
+  const links = new Map<string, { before: string; after: string; newMode: string }>();
+  for (let i = 0; i + 1 < records.length; i += 2) {
+    const [oldMode, newMode, before, after] = records[i].slice(1).split(" ");
+    if (oldMode === GITLINK_MODE) links.set(records[i + 1], { before, after, newMode });
+  }
+  return links;
+}
+
+const pullsKeepingSubmodules = new Set<string>();
+
+async function pullKeepingSubmodules(inputPath: string, streamId: string | null): Promise<CommandResult> {
+  const root = await repositoryRoot(inputPath);
+  return withGitOutput(root, streamId, async (step) => {
+    if (pullsKeepingSubmodules.has(root)) throw invalidError("A pull keeping local submodules is already running for this checkout.");
+    pullsKeepingSubmodules.add(root);
+    try {
+      const progress = streamId ? ["--progress"] : [];
+      await step(["fetch", "--no-recurse-submodules", ...progress]);
+      const fetchHead = (await checkedStdout(root, ["rev-parse", "--git-path", "FETCH_HEAD"])).trim();
+      const targets = (await fs.readFile(path.resolve(root, fetchHead), "utf8"))
+        .split("\n").map((line) => /^([0-9a-f]{40,64})\t\t/.exec(line)?.[1]).filter(Boolean);
+      if (targets.length !== 1) throw invalidError("Pull requires one upstream branch. Check the current branch's upstream in Chrono.");
+      const target = targets[0]!;
+      const head = (await checkedStdout(root, ["rev-parse", "--verify", "HEAD"])).trim();
+      const merge = ["-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", ...progress, target];
+      if (head === target || (await runGit(root, ["merge-base", "--is-ancestor", head, target])).code !== 0) {
+        await step(merge);
+        return;
+      }
+
+      const [incoming, staged, initialized] = await Promise.all([
+        changedGitlinks(root, [head, target]),
+        changedGitlinks(root, ["--cached", head]),
+        submodulesOf(root),
+      ]);
+      const checkouts = new Set(initialized);
+      const removed = [...incoming].filter(([file, change]) => change.newMode !== GITLINK_MODE && (checkouts.has(file) || staged.has(file)));
+      if (removed.length) {
+        throw invalidError(`The incoming commit removes or replaces submodules with local checkouts or staged changes: ${removed.map(([file]) => file).join(", ")}`);
+      }
+
+      // Temporarily use HEAD's pointers only where a staged gitlink would
+      // block the fast-forward. Neither the worktrees nor their indexes move.
+      const pins = [...staged].filter(([file, change]) => incoming.has(file) && change.newMode === GITLINK_MODE);
+      const setPins = (which: "before" | "after") => checked(root, [
+        "update-index", ...pins.flatMap(([file, change]) => ["--cacheinfo", `${GITLINK_MODE},${change[which]},${file}`]),
+      ]);
+      if (pins.length) await setPins("before");
+      try {
+        await step(merge);
+      } finally {
+        if (pins.length) {
+          try {
+            await setPins("after");
+          } catch (error) {
+            const saved = pins.map(([file, change]) => `${file} at ${change.after}`).join(", ");
+            throw new AppError("command", `Could not restore the staged submodule pointers (${saved}). ${(error as Error).message}`);
+          }
+        }
+      }
+    } finally {
+      pullsKeepingSubmodules.delete(root);
+    }
+  });
 }
 
 /** Pull (or fetch). With `recurseSubmodules`, submodules are fetched too and,
  *  after the merge, every submodule is initialized and checked out at the
  *  commit the superproject now records, all the way down. */
 export async function pull(inputPath: string, mode: PullMode, streamId: string | null = null, recurseSubmodules = false): Promise<CommandResult> {
+  if (mode === "keep-submodules") return pullKeepingSubmodules(inputPath, streamId);
   const progress = streamId ? ["--progress"] : [];
   const recurse = recurseSubmodules ? ["--recurse-submodules"] : [];
   const update = ["submodule", "update", "--init", "--recursive", ...progress];

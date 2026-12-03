@@ -528,7 +528,7 @@ export type GitLogEntry = {
 // TortoiseGit explorer (overlay status + context-menu actions).
 // ---------------------------------------------------------------------------
 
-export type PullMode = "fetch" | "ff" | "ff-only" | "rebase";
+export type PullMode = "fetch" | "ff" | "ff-only" | "rebase" | "keep-submodules";
 
 export type PushOptions = {
   remote?: string | null;

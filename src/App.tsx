@@ -591,7 +591,7 @@ export default function App() {
 
   const runPull = useCallback((mode: PullMode) => {
     const base = mode === "fetch" ? "Fetch" : mode === "rebase" ? "Pull (rebase)" : "Pull";
-    const label = recurseSubmodules ? `${base} with submodules` : base;
+    const label = mode === "keep-submodules" ? "Pull and keep local submodules" : recurseSubmodules ? `${base} with submodules` : base;
     void runRepositoryAction(label, () => withLiveOutput(label, (streamId) => api.pull(path, mode, streamId, recurseSubmodules)));
   }, [path, runRepositoryAction, recurseSubmodules]);
 

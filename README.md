@@ -226,7 +226,9 @@ nested several levels deep.
   off). The Pull menu has *Include submodules (recursive)*, on by default:
   pull and fetch then go into every submodule, and after the
   merge each one is initialized and checked out at the commit the
-  superproject records (`git submodule update --init --recursive`). With it
+  superproject records (`git submodule update --init --recursive`). Choose
+  *Pull and keep local submodules* to fast-forward the parent while preserving
+  existing submodule checkouts and staged pointers. With recursive submodules
   on, Push uses `--recurse-submodules=on-demand`, so submodule commits the
   pushed commits point to reach their remotes first; *Push with submodules*
   in the Push menu does this once. The Pull menu and the SUBMODULES section's
