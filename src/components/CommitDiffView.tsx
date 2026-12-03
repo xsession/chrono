@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { WrapToggle } from "./WrapToggle";
 import type { CommitFileDiff } from "../types";
 import { api } from "../api";
 import { Icon } from "./Icon";
@@ -43,6 +44,7 @@ export function CommitDiffView({ repositoryPath, commit, file, additions, deleti
         <span className="ux-commit-diff-meta">
           <em>{status}</em>
           {!binary && <small><b>+{shownAdditions}</b><i>−{shownDeletions}</i></small>}
+          {!binary && <WrapToggle />}
           <button className="ux-icon-button" onClick={onClose} title="Close diff" aria-label="Close diff">✕</button>
         </span>
       </header>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { WrapToggle } from "../WrapToggle";
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { api } from "../../api";
 import type { DiffSide, LineMode, SideDiff } from "../../types";
@@ -146,6 +147,7 @@ export function LineStagingDiff({ repositoryPath, file, initialSide, liveKey, on
           <button type="button" role="tab" aria-selected={side === "staged"} className={side === "staged" ? "is-active" : ""} onClick={() => setSide("staged")}>Staged{diffs.staged ? ` (${counts(diffs.staged)})` : ""}</button>
         </div>
         <span className="ls-actions">
+          <WrapToggle />
           {selected.size > 0 && <span className="ls-count">{selected.size} line{selected.size === 1 ? "" : "s"}</span>}
           <button type="button" className="ux-button compact" disabled={working || !selected.size} onClick={() => void apply(primary, selectedKeys)} title={side === "unstaged" ? "Stage selected lines (S)" : "Unstage selected lines (U)"}>{side === "unstaged" ? "Stage lines" : "Unstage lines"}</button>
           {side === "unstaged" && <button type="button" className="ux-danger-button compact" disabled={working || !selected.size} onClick={() => void apply("discard", selectedKeys)}>Discard lines</button>}

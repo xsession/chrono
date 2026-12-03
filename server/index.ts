@@ -616,6 +616,8 @@ const routes: Record<string, Handler> = {
     lanKey: body.lanKey === null ? null : optStr(body.lanKey) ?? undefined,
     autoStart: typeof body.autoStart === "boolean" ? body.autoStart : undefined,
     lockInRam: typeof body.lockInRam === "boolean" ? body.lockInRam : undefined,
+    systemPrompt: typeof body.systemPrompt === "string" ? body.systemPrompt : undefined,
+    commitTemplate: typeof body.commitTemplate === "string" ? body.commitTemplate : undefined,
     });
     // Load the newly chosen model ahead of the first question (and unload the old one).
     void ai.warmUpAi();
@@ -765,6 +767,7 @@ const routes: Record<string, Handler> = {
     return null;
   },
   gh_issue_create: async (body) => { const { host, token } = await githubRepo(body); return github.createIssue(host, token, { title: str(body.title, "title"), body: typeof body.body === "string" ? body.body : "", labels: strList(body.labels), assignees: strList(body.assignees) }); },
+  gh_attach: async (body) => { const { host, token } = await githubRepo(body); return github.uploadAttachment(host, token, { name: typeof body.name === "string" ? body.name : "image", type: str(body.type, "type"), base64: str(body.base64, "base64") }); },
   gh_repo_options: async (body) => { const { host, token } = await githubRepo(body); return github.repoOptions(host, token); },
   gh_issue_branch: (body) => gk.journaled(bodyPath(body), `Create branch ${String(body.name)}`, "keep", () => github.branchForIssue(bodyPath(body), str(body.name, "name"), optStr(body.base) ?? "HEAD", str(body.issueUrl, "issueUrl"))),
   gh_issue_branches: (body) => github.issueBranches(bodyPath(body)),

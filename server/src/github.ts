@@ -291,6 +291,53 @@ export async function createIssue(target: GithubTarget, token: string, issue: { 
   return { number: created.number, htmlUrl: created.html_url };
 }
 
+// ------------------------------------------------------------- attachments
+//
+// Images pasted into an issue, pull request or comment (issue #22). GitHub's
+// REST API has no upload for issue attachments, so they are committed to a
+// branch of their own, "chrono-attachments" (an orphan branch, so it shares
+// nothing with the code), and linked with a URL GitHub renders, for private
+// repositories too.
+
+export const ATTACHMENT_BRANCH = "chrono-attachments";
+const IMAGE_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" };
+const MAX_ATTACHMENT = 10 * 1024 * 1024;
+
+async function ensureAttachmentBranch(target: GithubTarget, token: string): Promise<void> {
+  try {
+    await gh<Json>(target.apiBase, token, "GET", `${repoPath(target)}/git/ref/heads/${ATTACHMENT_BRANCH}`);
+    return;
+  } catch (error) {
+    if (!/ 404/.test(String((error as Error).message))) throw error;
+  }
+  const readme = "Images attached to issues and pull requests from Chrono. This branch is not part of the code.\n";
+  const tree = await gh<Json>(target.apiBase, token, "POST", `${repoPath(target)}/git/trees`, { tree: [{ path: "README.md", mode: "100644", type: "blob", content: readme }] });
+  const commit = await gh<Json>(target.apiBase, token, "POST", `${repoPath(target)}/git/commits`, { message: "Start the attachments branch", tree: tree.sha, parents: [] });
+  try {
+    await gh<Json>(target.apiBase, token, "POST", `${repoPath(target)}/git/refs`, { ref: `refs/heads/${ATTACHMENT_BRANCH}`, sha: commit.sha });
+  } catch (error) {
+    if (!/ 422/.test(String((error as Error).message))) throw error; // created meanwhile
+  }
+}
+
+export async function uploadAttachment(target: GithubTarget, token: string, file: { name: string; type: string; base64: string }): Promise<{ url: string; markdown: string; path: string }> {
+  requireToken(token);
+  const extension = IMAGE_TYPES[file.type];
+  if (!extension) throw invalidError("only PNG, JPEG, GIF, WebP and SVG images can be attached");
+  const bytes = Buffer.from(file.base64, "base64");
+  if (!bytes.length) throw invalidError("the image is empty");
+  if (bytes.length > MAX_ATTACHMENT) throw invalidError("images can be at most 10 MB");
+  await ensureAttachmentBranch(target, token);
+  const stem = path.basename(file.name || "image").replace(/\.[^.]+$/, "").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "image";
+  const now = new Date();
+  const month = `${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  const unique = `${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const filePath = `images/${month}/${unique}-${stem}.${extension}`;
+  await gh<Json>(target.apiBase, token, "PUT", `${repoPath(target)}/contents/${filePath.split("/").map(encodeURIComponent).join("/")}`, { message: `Attach ${stem}.${extension}`, content: bytes.toString("base64"), branch: ATTACHMENT_BRANCH });
+  const url = `${webBase(target.apiBase)}/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repository)}/blob/${ATTACHMENT_BRANCH}/${filePath}?raw=true`;
+  return { url, path: filePath, markdown: `![${stem}](${url})` };
+}
+
 /** People, labels and milestones to pick from in the editors. */
 export async function repoOptions(target: GithubTarget, token: string): Promise<{ assignees: string[]; labels: Array<{ name: string; color: string }>; milestones: Array<{ number: number; title: string }> }> {
   const [assignees, labels, milestones] = await Promise.all([

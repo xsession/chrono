@@ -167,6 +167,25 @@ async function walkGitlinks(root: string): Promise<Array<Gitlink & { head: strin
   return all.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/** Paths of every checked-out submodule, nested ones included. */
+export async function initializedSubmodules(root: string): Promise<string[]> {
+  return (await walkGitlinks(root)).filter((link) => link.head).map((link) => link.path);
+}
+
+/** Submodules whose recorded commit is checked out detached and is on no
+ *  remote: pushing their parents would publish pointers nobody can fetch. */
+export async function unpublishedDetached(root: string): Promise<string[]> {
+  const links = (await walkGitlinks(root)).filter((link) => link.head && link.head === link.recorded);
+  const found: string[] = [];
+  await pool(links, 6, async (link) => {
+    const absolute = path.join(root, link.path);
+    if ((await runGit(absolute, ["symbolic-ref", "-q", "HEAD"])).code === 0) return; // on a branch: pushed with it
+    const unpushed = await runGit(absolute, ["rev-list", "--count", link.head!, "--not", "--remotes"]);
+    if (unpushed.code === 0 && Number(unpushed.stdout.trim()) > 0) found.push(link.path);
+  });
+  return found.sort();
+}
+
 export async function submoduleTree(inputPath: string): Promise<SubmoduleTree> {
   const root = await repositoryRoot(inputPath);
   const [links, superprojects] = await Promise.all([walkGitlinks(root), superprojectChain(root)]);

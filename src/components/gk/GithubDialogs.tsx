@@ -1,6 +1,7 @@
 // GitHub dialogs: add a remote from GitHub (with forking), the pull request
 // view (edit, reviewers, assignees, labels, comment, review, merge, check
 // out, build status) and the issue view (edit, comment, close, branch).
+import { ImageTextarea } from "./ImageTextarea";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { api } from "../../api";
@@ -95,7 +96,7 @@ function Checks({ checks }: { checks: { state: string; checks: CheckRun[] } }) {
 }
 
 /** Title and description, editable in place. */
-function EditableHead({ number, title, body, editable, onSave, badges }: { number: number; title: string; body: string; editable: boolean; onSave: (patch: { title?: string; body?: string }) => Promise<void>; badges: ReactNode }) {
+function EditableHead({ number, title, body, editable, onSave, badges, repositoryPath, gh }: { number: number; title: string; body: string; editable: boolean; onSave: (patch: { title?: string; body?: string }) => Promise<void>; badges: ReactNode; repositoryPath: string; gh: GithubRemote }) {
   const [editingTitle, setEditingTitle] = useState(false);
   const [editingBody, setEditingBody] = useState(false);
   const [titleDraft, setTitleDraft] = useState(title);
@@ -111,7 +112,7 @@ function EditableHead({ number, title, body, editable, onSave, badges }: { numbe
     <div className="gh-description">
       <div className="gh-section-head"><strong>Description</strong>{editable && !editingBody && <button type="button" className="gk-link-button" onClick={() => setEditingBody(true)}>Edit</button>}</div>
       {editingBody
-        ? <><textarea className="tg-message" rows={8} value={bodyDraft} onChange={(event) => setBodyDraft(event.target.value)} /><div className="gh-row-actions"><button type="button" className="ux-primary-button compact" onClick={async () => { await onSave({ body: bodyDraft }); setEditingBody(false); }}>Save</button><button type="button" className="ux-button compact" onClick={() => { setBodyDraft(body); setEditingBody(false); }}>Cancel</button></div></>
+        ? <><ImageTextarea repositoryPath={repositoryPath} gh={gh} rows={8} value={bodyDraft} onChange={setBodyDraft} /><div className="gh-row-actions"><button type="button" className="ux-primary-button compact" onClick={async () => { await onSave({ body: bodyDraft }); setEditingBody(false); }}>Save</button><button type="button" className="ux-button compact" onClick={() => { setBodyDraft(body); setEditingBody(false); }}>Cancel</button></div></>
         : body.trim() ? <div className="gh-body">{body}</div> : <small className="gh-muted">No description.</small>}
     </div>
   </>;
@@ -318,7 +319,7 @@ export function PullRequestView({ repositoryPath, gh, number, onClose, run, onCh
       {pull && (
         <div className="gh-detail">
           <div className="gh-main">
-            <EditableHead number={pull.number} title={pull.title} body={pull.body} editable={pull.state !== "merged"} onSave={(value) => patch(value)} badges={<>
+            <EditableHead repositoryPath={repositoryPath} gh={gh} number={pull.number} title={pull.title} body={pull.body} editable={pull.state !== "merged"} onSave={(value) => patch(value)} badges={<>
               <span className={`gh-state is-${pull.draft && pull.state === "open" ? "draft" : pull.state}`}>{pull.draft && pull.state === "open" ? "Draft" : pull.state === "open" ? "Open" : pull.state === "merged" ? "Merged" : "Closed"}</span>
               <span>{pull.author && <><Avatar url={pull.author.avatarUrl} login={pull.author.login} /> <strong>{pull.author.login}</strong></>} wants to merge {pull.commits} commit{pull.commits === 1 ? "" : "s"} into <code>{pull.base.ref}</code> from <code>{pull.head.sameRepo ? pull.head.ref : `${pull.head.repo ?? "?"}:${pull.head.ref}`}</code></span>
               <span className="gh-muted">{pull.changedFiles} files · <b className="gh-add">+{pull.additions}</b> <b className="gh-del">−{pull.deletions}</b></span>
@@ -327,7 +328,7 @@ export function PullRequestView({ repositoryPath, gh, number, onClose, run, onCh
             <div className="gh-section-head"><strong>Conversation</strong></div>
             <Timeline items={pull.timeline} />
             <div className="gh-compose">
-              <textarea className="tg-message" rows={4} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Leave a comment or review" />
+              <ImageTextarea repositoryPath={repositoryPath} gh={gh} rows={4} value={comment} onChange={setComment} placeholder="Leave a comment or review" />
               <div className="gh-row-actions">
                 <button type="button" className="ux-button compact" disabled={sending || !comment.trim()} onClick={() => void send("comment")}>Comment</button>
                 <span className="tg-spacer" />
@@ -383,14 +384,14 @@ export function IssueView({ repositoryPath, gh, number, onClose, run, onChanged,
       {issue && (
         <div className="gh-detail">
           <div className="gh-main">
-            <EditableHead number={issue.number} title={issue.title} body={issue.body} editable onSave={(value) => patch(value)} badges={<>
+            <EditableHead repositoryPath={repositoryPath} gh={gh} number={issue.number} title={issue.title} body={issue.body} editable onSave={(value) => patch(value)} badges={<>
               <span className={`gh-state is-${issue.state}`}>{issue.state === "open" ? "Open" : "Closed"}</span>
               <span><Avatar url={issue.avatarUrl} login={issue.author} /> <strong>{issue.author}</strong> opened this {ago(issue.createdAt)} ago · {issue.comments} comment{issue.comments === 1 ? "" : "s"}</span>
             </>} />
             <div className="gh-section-head"><strong>Comments</strong></div>
             <Timeline items={issue.timeline} />
             <div className="gh-compose">
-              <textarea className="tg-message" rows={4} value={comment} onChange={(event) => setComment(event.target.value)} placeholder="Leave a comment" />
+              <ImageTextarea repositoryPath={repositoryPath} gh={gh} rows={4} value={comment} onChange={setComment} placeholder="Leave a comment" />
               <div className="gh-row-actions"><span className="tg-spacer" /><button type="button" className="ux-primary-button compact" disabled={sending || !comment.trim()} onClick={() => void act("Comment", (ref) => api.ghComment(repositoryPath, ref, number, comment)).then(() => setComment(""))}>Comment</button></div>
             </div>
           </div>
@@ -434,7 +435,7 @@ export function NewIssueDialog({ repositoryPath, gh, onClose, onCreated }: { rep
       <button type="button" className="ux-primary-button" disabled={sending || !title.trim()} onClick={() => void create()}>Create issue</button>
     </>}>
       <label className="gk-dialog-field"><span>Title</span><input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-      <label className="gk-dialog-field"><span>Description</span><textarea className="tg-message" rows={8} value={body} onChange={(event) => setBody(event.target.value)} /></label>
+      <div className="gk-dialog-field"><span>Description</span><ImageTextarea repositoryPath={repositoryPath} gh={gh} rows={8} value={body} onChange={setBody} /></div>
       <div className="gh-new-fields">
         <div><div className="gh-section-head"><strong>Labels</strong><Picker title="Labels" options={(options?.labels ?? []).map((entry) => ({ value: entry.name, label: <LabelChip label={entry} />, search: entry.name }))} selected={labels} onApply={setLabels} /></div>
           {labels.length ? <div className="gh-labels">{labels.map((name) => <LabelChip key={name} label={options?.labels.find((entry) => entry.name === name) ?? { name, color: "888888" }} />)}</div> : <small className="gh-muted">None</small>}</div>

@@ -4175,3 +4175,34 @@ button.ux-refs-row:disabled { opacity: .55; cursor: default; }
 .up-file-bar .is-add { background: #4fa476; }
 .up-file-bar .is-del { background: #c0584a; }
 .up-auto { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #b6bdc8; }
+
+/* Merge center highlights and result preview (ConflictCenter.tsx, issue #20) */
+.ux-merge-lines { margin: 0; overflow: auto; font: 11px/1.5 var(--ux-mono); white-space: pre; }
+.ux-merge-line { padding: 0 6px; min-height: 1.5em; }
+.ux-merge-line.is-added { background: rgba(79, 164, 118, .2); box-shadow: inset 3px 0 0 #4fa476; }
+.ux-merge-line.is-changed { background: rgba(214, 170, 72, .15); box-shadow: inset 3px 0 0 #d6aa48; }
+.ux-merge-line mark { background: rgba(240, 200, 90, .45); color: inherit; border-radius: 2px; }
+.ux-merge-line.is-removed { background: rgba(192, 88, 74, .16); box-shadow: inset 3px 0 0 #c0584a; text-decoration: line-through; text-decoration-color: rgba(240, 138, 122, .6); }
+.ux-merge-line.is-removed.by-current { box-shadow: inset 3px 0 0 #4f8cc9; }
+.ux-merge-line.is-removed.by-incoming { box-shadow: inset 3px 0 0 #b07fd6; }
+.ux-merge-view-toggle { margin-right: 6px; }
+.ux-merge-preview { display: flex; flex-direction: column; min-height: 0; flex: 1; border: 1px solid var(--ux-border, #34363d); border-radius: 4px; overflow: hidden; }
+.ux-merge-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 5px 8px; border-bottom: 1px solid var(--ux-border, #34363d); font-size: 11px; color: var(--ux-text-3, #8b95a3); }
+.ux-merge-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.ux-merge-legend i { width: 10px; height: 10px; border-radius: 2px; background: var(--origin, #555); }
+.ux-merge-legend b { color: var(--ux-text-2, #c4cbd5); font-weight: 600; }
+.ux-merge-result-lines { flex: 1; min-height: 220px; max-height: 60vh; }
+.ux-merge-no { display: inline-block; width: 42px; margin-right: 8px; color: #5b6472; text-align: right; user-select: none; }
+.is-current, .origin-current { --origin: #4f8cc9; }
+.is-incoming, .origin-incoming { --origin: #b07fd6; }
+.is-both, .origin-both { --origin: #4fa476; }
+.is-base, .origin-base { --origin: #59606b; }
+.is-edited, .origin-edited { --origin: #d6aa48; }
+.is-conflict, .origin-conflict, .origin-marker { --origin: #c0584a; }
+.ux-merge-result-lines .ux-merge-line { box-shadow: inset 3px 0 0 var(--origin); }
+.ux-merge-result-lines .origin-current { background: rgba(79, 140, 201, .12); }
+.ux-merge-result-lines .origin-incoming { background: rgba(176, 127, 214, .12); }
+.ux-merge-result-lines .origin-both { background: rgba(79, 164, 118, .12); }
+.ux-merge-result-lines .origin-edited { background: rgba(214, 170, 72, .14); }
+.ux-merge-result-lines .origin-conflict { background: rgba(192, 88, 74, .16); }
+.ux-merge-result-lines .origin-marker { background: rgba(192, 88, 74, .3); color: #f3b4aa; }

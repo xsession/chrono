@@ -61,6 +61,32 @@ function buildTree(branches: BranchRef[], prefix = ""): TreeNode {
   return root;
 }
 
+// Sort order of LOCAL, REMOTE and TAGS (issue #15), remembered per section.
+type SortMode = "name" | "name-desc" | "newest" | "oldest";
+type SortSection = "local" | "remote" | "tags";
+const SORT_KEY = "chrono.refs.sort";
+const SORT_LABEL: Record<SortMode, string> = { name: "Name A → Z", "name-desc": "Name Z → A", newest: "Newest first", oldest: "Oldest first" };
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+function loadSorts(): Record<SortSection, SortMode> {
+  try { return { local: "name", remote: "name", tags: "name", ...(JSON.parse(localStorage.getItem(SORT_KEY) ?? "{}") as Partial<Record<SortSection, SortMode>>) }; }
+  catch { return { local: "name", remote: "name", tags: "name" }; }
+}
+const time = (iso: string | undefined) => (iso ? Date.parse(iso) || 0 : 0);
+/** Newest tip date in a branch folder, so folders sort with their branches. */
+function newestIn(node: TreeNode): number {
+  let newest = node.branch ? time(node.branch.date) : 0;
+  for (const child of node.children.values()) newest = Math.max(newest, newestIn(child));
+  return newest;
+}
+export function compareBy(mode: SortMode, a: { name: string; time: number }, b: { name: string; time: number }): number {
+  switch (mode) {
+    case "name-desc": return collator.compare(b.name, a.name);
+    case "newest": return b.time - a.time || collator.compare(a.name, b.name);
+    case "oldest": return a.time - b.time || collator.compare(a.name, b.name);
+    default: return collator.compare(a.name, b.name);
+  }
+}
+
 const copy = async (text: string) => {
   try { await navigator.clipboard.writeText(text); pushToast(`Copied ${text}`, "success", 2500); }
   catch { pushToast(text, "info"); }
@@ -79,6 +105,9 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<SectionId>>(loadCollapsed);
   const [closedFolders, setClosedFolders] = useState<Set<string>>(new Set());
+  const [sorts, setSorts] = useState(loadSorts);
+  const setSort = (section: SortSection, mode: SortMode) => setSorts((current) => { const next = { ...current, [section]: mode }; localStorage.setItem(SORT_KEY, JSON.stringify(next)); return next; });
+  const sortMenu = (section: SortSection): MenuItem[] => (Object.keys(SORT_LABEL) as SortMode[]).map((mode) => ({ id: `sort-${mode}`, label: SORT_LABEL[mode], checked: sorts[section] === mode, onSelect: () => setSort(section, mode) }));
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [openStash, setOpenStash] = useState<string | null>(null);
   const [stashFiles, setStashFiles] = useState<StashFile[] | null>(null);
@@ -351,6 +380,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
     const target = remote ?? "origin";
     menu.open(event, [
       { id: "create", label: "Create tag at HEAD…", icon: "plus", disabled: busy, onSelect: () => createTagAt("HEAD", "HEAD") },
+      { id: "sort", label: "Sort", submenu: sortMenu("tags") },
       { kind: "separator", id: "s" },
       { id: "push-all", label: `Push all tags to ${target}`, icon: "upload", disabled: busy || !remotes.length, onSelect: () => run("Push all tags", () => api.tagAction(repositoryPath, "push_all", "", remote)) },
       { id: "force-all", label: `Force push all tags to ${target}…`, icon: "upload", danger: true, disabled: busy || !remotes.length, onSelect: async () => {
@@ -453,9 +483,9 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
     );
   };
 
-  const renderTree = (node: TreeNode, depth: number, scope: string): ReactNode[] => {
+  const renderTree = (node: TreeNode, depth: number, scope: string, mode: SortMode = "name"): ReactNode[] => {
     const rows: ReactNode[] = [];
-    const children = [...node.children.values()].sort((a, b) => (a.children.size && !a.branch ? 0 : 1) - (b.children.size && !b.branch ? 0 : 1) || a.name.localeCompare(b.name));
+    const children = [...node.children.values()].sort((a, b) => (a.children.size && !a.branch ? 0 : 1) - (b.children.size && !b.branch ? 0 : 1) || compareBy(mode, { name: a.name, time: newestIn(a) }, { name: b.name, time: newestIn(b) }));
     for (const child of children) {
       if (child.children.size > 0) {
         const folderKey = `${scope}:${child.full}`;
@@ -466,7 +496,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
           </button>,
         );
         if (child.branch) rows.push(branchRow(child.branch, child.name, depth + 1));
-        if (open) rows.push(...renderTree(child, depth + 1, scope));
+        if (open) rows.push(...renderTree(child, depth + 1, scope, mode));
       } else if (child.branch) {
         rows.push(branchRow(child.branch, child.name, depth));
       }
@@ -474,7 +504,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
     return rows;
   };
 
-  const section = (id: SectionId, title: string, icon: IconName, count: number, body: ReactNode, extra?: { onAdd?: () => void; addTitle?: string; onContext?: (event: ReactMouseEvent) => void; always?: boolean }) => {
+  const section = (id: SectionId, title: string, icon: IconName, count: number, body: ReactNode, extra?: { onAdd?: () => void; addTitle?: string; onContext?: (event: ReactMouseEvent) => void; always?: boolean; sort?: SortSection }) => {
     const isCollapsed = collapsed.has(id);
     // Empty sections are noise: hide them unless the user is filtering.
     const alwaysShown = id === "local" || id === "remote" || extra?.always === true;
@@ -488,6 +518,10 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
             <span>{title}</span>
             <em>{count}</em>
           </button>
+          {extra?.sort && count > 1 && (() => {
+            const sortSection = extra.sort;
+            return <button type="button" className={`gk-section-add gk-section-sort${sorts[sortSection] !== "name" ? " is-active" : ""}`} title={`Sort: ${SORT_LABEL[sorts[sortSection]]}`} aria-label={`Sort ${title.toLowerCase()}: ${SORT_LABEL[sorts[sortSection]]}`} onClick={(event) => { event.stopPropagation(); menu.open(event, sortMenu(sortSection), `Sort ${title.toLowerCase()}`); }}>{sorts[sortSection] === "newest" || sorts[sortSection] === "oldest" ? "◷" : "A↓"}</button>;
+          })()}
           {extra?.onAdd && <button type="button" className="gk-section-add" title={extra.addTitle} aria-label={extra.addTitle} onClick={extra.onAdd}><Icon name="plus" /></button>}
         </header>
         {!isCollapsed && <div className="gk-section-body" role="tree">{body}</div>}
@@ -513,12 +547,14 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
       <div className="gk-left-scroll">
         {!refs && <div className="ux-empty-state compact"><i className="ux-spinner" />Loading references…</div>}
         {refs && <>
-          {section("local", "LOCAL", "repository", local.length, local.length ? renderTree(buildTree(local), 0, "local") : <div className="gk-empty">No local branches</div>, {
+          {section("local", "LOCAL", "repository", local.length, local.length ? renderTree(buildTree(local), 0, "local", sorts.local) : <div className="gk-empty">No local branches</div>, {
             onAdd: async () => { const name = await askText("Create branch", "Branch name (created at HEAD and checked out)"); if (name?.trim()) await run(`Create branch ${name.trim()}`, () => api.createBranch(repositoryPath, name.trim())); },
             addTitle: "Create branch",
+            sort: "local",
             onContext: (event) => menu.open(event, [
               { id: "new", label: "Create branch…", icon: "plus", onSelect: async () => { const name = await askText("Create branch", "Branch name"); if (name?.trim()) await run(`Create branch ${name.trim()}`, () => api.createBranch(repositoryPath, name.trim())); } },
               { id: "cleanup", label: "Clean up merged & stale branches…", icon: "trash", onSelect: () => setCleanupOpen(true) },
+              { id: "sort", label: "Sort", submenu: sortMenu("local") },
               flowMenu(),
               { id: "agent", label: "New agent session…", icon: "terminal", disabled: !onNewAgentSession, onSelect: () => onNewAgentSession?.() },
               { id: "prs", label: "Pull request triage…", icon: "compare", onSelect: onOpenPullRequests },
@@ -587,11 +623,11 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
                     {rootFork?.kind === "fork" && rootFork.origin?.name === remoteName && <small className="gk-fork-tag" title="Your fork">⑂ your fork</small>}
                     <em>{list.length}</em>
                   </button>
-                  {open && renderTree(buildTree(list), 1, key)}
+                  {open && renderTree(buildTree(list), 1, key, sorts.remote)}
                 </div>
               );
             })}{remotesByName.size === 0 && <div className="gk-empty">No remotes — use + to add one</div>}</>
-          ), { onAdd: addRemote, addTitle: "Add remote" })}
+          ), { onAdd: addRemote, addTitle: "Add remote", sort: "remote" })}
           {github.gh && section("prs", "PULL REQUESTS", "compare", github.pulls?.length ?? 0, !github.connected ? (
             <div className="gk-empty gk-gh-connect"><span>Connect to see and review pull requests of {github.gh.fullName}.</span><button type="button" className="ux-button compact" onClick={() => void connectGithub()}>Connect to GitHub…</button></div>
           ) : github.error ? <div className="gk-empty" title={github.error}>{github.error}</div> : !github.pulls ? <div className="gk-empty"><i className="ux-spinner" />Loading…</div> : github.pulls.length === 0 ? <div className="gk-empty">No open pull requests</div> : github.pulls.filter((pull) => matches(`#${pull.number} ${pull.title} ${pull.head} ${pull.author}`)).map((pull) => (
@@ -700,14 +736,14 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
               )}
             </div>
           )))}
-          {section("tags", "TAGS", "tag", tags.length, tags.map((tag) => (
+          {section("tags", "TAGS", "tag", tags.length, [...tags].sort((a, b) => compareBy(sorts.tags, { name: a.name, time: time(a.date) }, { name: b.name, time: time(b.date) })).map((tag) => (
             <div key={tag.name} className="gk-ref-row" role="treeitem" tabIndex={0} title={`${tag.name}${tag.message ? ` — ${tag.message}` : ""}`}
               onClick={() => onSelectRevision(tag.target)}
               onContextMenu={(event) => menu.open(event, tagMenu(tag), tag.name)}>
               <Icon name="tag" />
               <span className="gk-ref-name">{tag.name}</span>
             </div>
-          )), { onAdd: () => createTagAt("HEAD", "HEAD"), addTitle: "Create tag at HEAD", onContext: tagsHeaderMenu })}
+          )), { onAdd: () => createTagAt("HEAD", "HEAD"), addTitle: "Create tag at HEAD", onContext: tagsHeaderMenu, sort: "tags" })}
         </>}
       </div>
       {menu.element}

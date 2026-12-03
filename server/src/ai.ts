@@ -61,6 +61,10 @@ export interface StoredSettings {
   autoStart: boolean;
   /** --mlock: keep the model in RAM so the OS never pages it out. */
   lockInRam: boolean;
+  /** The user's own instructions, added to every request (issue #16). */
+  systemPrompt: string;
+  /** Format AI commit messages must follow (issue #16). */
+  commitTemplate: string;
 }
 
 export interface AiSettings {
@@ -86,6 +90,8 @@ export interface AiSettings {
   lanKeySaved: boolean;
   autoStart: boolean;
   lockInRam: boolean;
+  systemPrompt: string;
+  commitTemplate: string;
 }
 
 export interface AiResult { text: string; source: "ollama" | "network" | "llamacpp" | "claude"; model: string }
@@ -113,6 +119,8 @@ export async function readStored(): Promise<StoredSettings> {
     lanKey: str(stored.lanKey, "") || undefined,
     autoStart: stored.autoStart !== false,
     lockInRam: stored.lockInRam !== false,
+    systemPrompt: typeof stored.systemPrompt === "string" ? stored.systemPrompt : "",
+    commitTemplate: typeof stored.commitTemplate === "string" ? stored.commitTemplate : "",
     provider,
     ollamaUrl: typeof stored.ollamaUrl === "string" && stored.ollamaUrl ? stored.ollamaUrl : DEFAULT_OLLAMA_URL,
     ollamaModel: typeof stored.ollamaModel === "string" && stored.ollamaModel ? stored.ollamaModel : DEFAULT_OLLAMA_MODEL,
@@ -145,6 +153,8 @@ export async function getAiSettings(): Promise<AiSettings> {
     lanKeySaved: Boolean(stored.lanKey),
     autoStart: stored.autoStart,
     lockInRam: stored.lockInRam,
+    systemPrompt: stored.systemPrompt,
+    commitTemplate: stored.commitTemplate,
   };
 }
 
@@ -153,7 +163,10 @@ export interface AiSettingsUpdate {
   netUrl?: string; netModel?: string; netKey?: string | null;
   llamaBinary?: string; modelsDir?: string; activeModel?: string; port?: number; contextSize?: number; gpuLayers?: number | null;
   lan?: boolean; lanKey?: string | null; autoStart?: boolean; lockInRam?: boolean;
+  systemPrompt?: string; commitTemplate?: string;
 }
+
+const PROMPT_LIMIT = 8000;
 
 function httpUrl(value: string, label: string): string {
   let url: URL;
@@ -212,6 +225,14 @@ export async function saveAiSettings(update: AiSettingsUpdate): Promise<AiSettin
   else if (typeof update.lanKey === "string" && update.lanKey.trim()) stored.lanKey = secret(update.lanKey, "network API key");
   if (update.autoStart !== undefined) stored.autoStart = update.autoStart;
   if (update.lockInRam !== undefined) stored.lockInRam = update.lockInRam;
+  if (update.systemPrompt !== undefined) {
+    if (update.systemPrompt.length > PROMPT_LIMIT) throw invalidError(`the system prompt can be at most ${PROMPT_LIMIT} characters`);
+    stored.systemPrompt = update.systemPrompt.replace(/\r\n/g, "\n").trim();
+  }
+  if (update.commitTemplate !== undefined) {
+    if (update.commitTemplate.length > PROMPT_LIMIT) throw invalidError(`the commit template can be at most ${PROMPT_LIMIT} characters`);
+    stored.commitTemplate = update.commitTemplate.replace(/\r\n/g, "\n").replace(/\s+$/, "");
+  }
   if (update.ollamaUrl !== undefined) {
     let url: URL;
     try { url = new URL(update.ollamaUrl); } catch { throw invalidError("Ollama URL is not a valid URL"); }
@@ -437,8 +458,14 @@ const errorMessage = (error: unknown) => (error instanceof Error ? error.message
  * rules. Configuration problems (missing or rejected credentials) throw
  * AiUnavailableError, which callers surface.
  */
-export async function aiComplete(request: { system: string; prompt: string; maxTokens?: number; timeoutMs?: number; ollamaModel?: string | null }): Promise<AiResult | null> {
+/** The built-in instructions with the user's own system prompt after them. */
+export function withUserPrompt(system: string, userPrompt: string): string {
+  return userPrompt.trim() ? `${system}\n\nAdditional instructions from the user (follow them unless they conflict with the required output format):\n${userPrompt.trim()}` : system;
+}
+
+export async function aiComplete(givenRequest: { system: string; prompt: string; maxTokens?: number; timeoutMs?: number; ollamaModel?: string | null }): Promise<AiResult | null> {
   const settings = await readStored();
+  const request = { ...givenRequest, system: withUserPrompt(givenRequest.system, settings.systemPrompt) };
   if (request.ollamaModel) settings.ollamaModel = request.ollamaModel;
   if (settings.provider === "off") return null;
   if (settings.provider === "claude") return claudeComplete(settings, request.system, request.prompt, request.timeoutMs ?? 90_000);

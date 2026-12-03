@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { WrapToggle } from "./WrapToggle";
 import type { CommitRecord, FileAtRevision, RevisionDiff } from "../types";
 import { api } from "../api";
 import { Icon } from "./Icon";
@@ -96,6 +97,7 @@ export function RevisionDiffView({ repositoryPath, file, history, selectedIndex,
           <span title={file}>{file}</span>
         </div>
         <div className="ux-revision-navigation">
+          <WrapToggle compact={false} />
           <button className="ux-button" disabled={selectedIndex >= history.length - 1} onClick={() => onSelectIndex(selectedIndex + 1)} title="Move to the older file revision">Previous revision</button>
           <span>{selectedIndex + 1} / {history.length}</span>
           <button className="ux-button" disabled={selectedIndex <= 0} onClick={() => onSelectIndex(selectedIndex - 1)} title="Move to the newer file revision">Next revision</button>

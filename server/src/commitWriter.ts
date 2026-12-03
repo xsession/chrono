@@ -9,7 +9,7 @@
 import { repoInstructions } from "./features.ts";
 import { invalidError } from "./lib/errors.ts";
 import { repositoryRoot, runGit } from "./lib/git.ts";
-import { aiComplete, AiUnavailableError } from "./ai.ts";
+import { aiComplete, AiUnavailableError, readStored } from "./ai.ts";
 
 export type CommitDraftMode = "auto" | "rules" | "ollama";
 
@@ -208,11 +208,19 @@ export async function draftCommitMessage(
   let notice: string | undefined;
   if (mode === "auto" || mode === "ollama") {
     const instructions = await repoInstructions(root).catch(() => "");
+    // A template from Settings → AI assistant (issue #16): the message must take its shape.
+    const template = (await readStored().catch(() => null))?.commitTemplate?.trim() ?? "";
     const prompt = [
       ...(instructions ? ["Repository commit guidelines (follow them):", instructions, ""] : []),
+      ...(template ? [
+        "Commit message template (the message MUST follow this layout; fill the placeholders from the diff, keep its fixed text, drop optional parts that do not apply; the first line is the subject, the rest the body):",
+        template,
+        "",
+      ] : []),
       "Write a concise Git commit message for the staged diff below.",
       "Return only JSON with keys subject and body.",
       "Use an imperative subject of at most 72 characters; do not invent tests, behavior, issue IDs or files.",
+      template ? "Where the template does not say otherwise:" : "",
       style === "conventional"
         ? "Use Conventional Commits: type: description, with a lowercase type and no scope unless clearly supported by the diff."
         : "Use a plain imperative subject without a type prefix.",

@@ -361,6 +361,8 @@ export type BranchRef = {
   upstream: string | null;
   ahead: number;
   behind: number;
+  /** Committer date of the tip (ISO), for sorting by date. */
+  date?: string;
 };
 
 export type StashRef = {
@@ -737,6 +739,10 @@ export type AiSettings = {
   lanKeySaved: boolean;
   autoStart: boolean;
   lockInRam: boolean;
+  /** Own instructions added to every AI request. */
+  systemPrompt: string;
+  /** Layout AI commit messages must follow. */
+  commitTemplate: string;
 };
 export type AiSettingsUpdate = Partial<Omit<AiSettings, "claudeModels" | "claudeKeySaved" | "claudeEnvCredentials" | "netKeySaved" | "lanKeySaved">> & { claudeKey?: string | null; netKey?: string | null; lanKey?: string | null };
 export type LlmDownloadJob = { id: string; kind: "engine" | "model"; label: string; received: number; total: number | null; speed: number | null; status: "running" | "unpacking" | "done" | "error" | "cancelled"; error?: string; startedAt: string };

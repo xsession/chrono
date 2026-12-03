@@ -63,12 +63,14 @@ export async function listTags(inputPath: string): Promise<TagRecord[]> {
   const output = await checkedStdout(inputPath, [
     "for-each-ref",
     "refs/tags",
-    "--format=%(refname:short)%00%(objecttype)%00%(objectname)%00%(taggername)%00%(taggerdate:iso-strict)%00%(subject)",
+    "--format=%(refname:short)%00%(objecttype)%00%(objectname)%00%(taggername)%00%(taggerdate:iso-strict)%00%(subject)%00%(creatordate:iso-strict)",
   ]);
   const tags: TagRecord[] = [];
   for (const line of output.split(/\r?\n/)) {
     if (!line.length) continue;
-    const [name, type, target, tagger, date, message] = line.split("\0");
+    // Lightweight tags have no tagger date: creatordate is the commit's.
+    const [name, type, target, tagger, taggerDate, message, created] = line.split("\0");
+    const date = taggerDate || created;
     if (!name) continue;
     const peeledTarget = type === "tag"
       ? (await checkedStdout(inputPath, ["rev-parse", `${name}^{}`])).trim()
@@ -474,6 +476,8 @@ export interface BranchRef {
   upstream: string | null;
   ahead: number;
   behind: number;
+  /** Committer date of the tip (ISO), for sorting by date. */
+  date: string;
 }
 
 export interface StashRef {
@@ -517,7 +521,7 @@ export async function listRefGroups(inputPath: string): Promise<RefGroups> {
   const [raw, stashRaw, subPorcelain, subPlain, worktrees, tags] = await Promise.all([
     checkedStdout(inputPath, [
       "for-each-ref",
-      "--format=%(refname:short)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track)%1f%(refname)%1e",
+      "--format=%(refname:short)%1f%(objectname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track)%1f%(refname)%1f%(committerdate:iso-strict)%1e",
       "refs/heads",
       "refs/remotes",
     ]),
@@ -555,6 +559,7 @@ export async function listRefGroups(inputPath: string): Promise<RefGroups> {
       upstream: (fields[3] ?? "").length > 0 ? fields[3] : null,
       ahead,
       behind,
+      date: fields[6] ?? "",
     });
   }
   branches.sort((a, b) => (a.remote ? 1 : 0) - (b.remote ? 1 : 0) || a.name.localeCompare(b.name));

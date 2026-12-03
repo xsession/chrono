@@ -247,7 +247,9 @@ function TemplatesTab({ repositoryPath, busy, run }: Props) {
 }
 
 // ---------------------------------------------------------------- AI assistant
-function AiTab({ busy, run }: Pick<Props, "busy" | "run">) {
+function AiTab({ busy, run, repositoryPath }: Pick<Props, "busy" | "run" | "repositoryPath">) {
+  const [templates, setTemplates] = useState<CommitTemplate[]>([]);
+  useEffect(() => { if (repositoryPath) api.commitTemplates(repositoryPath).then(setTemplates).catch(() => setTemplates([])); }, [repositoryPath]);
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [form, setFormState] = useState<AiSettingsUpdate>({});
   const [key, setKey] = useState("");
@@ -317,6 +319,24 @@ function AiTab({ busy, run }: Pick<Props, "busy" | "run">) {
         </>
       )}
       {test && <p className={`st-note ${test.ok ? "is-ok" : "is-warning"}`} role="status">{test.message}</p>}
+      <div className="st-ai-prompts">
+        <label>System prompt <small>added to every request: commit drafts, explanations, pull request descriptions</small>
+          <textarea rows={4} maxLength={8000} value={form.systemPrompt ?? ""} onChange={(event) => setForm({ systemPrompt: event.target.value })} placeholder={"e.g. Write in British English. Mention the affected module. Keep explanations short and technical."} />
+        </label>
+        <label>Commit message template <small>AI-drafted commit messages follow this layout; placeholders in &lt;angle brackets&gt; are filled from the changes</small>
+          <textarea rows={5} maxLength={8000} className="st-mono" value={form.commitTemplate ?? ""} onChange={(event) => setForm({ commitTemplate: event.target.value })} placeholder={"<type>(<scope>): <summary in imperative mood>\n\n<why the change was needed>\n\nRefs: <issue>"} />
+        </label>
+        <div className="st-row-actions">
+          {templates.length > 0 && (
+            <select value="" aria-label="Use a commit template" onChange={(event) => { const picked = templates.find((template) => template.id === event.target.value); if (picked) setForm({ commitTemplate: picked.text }); }}>
+              <option value="">Use a commit template…</option>
+              {templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+            </select>
+          )}
+          {(form.commitTemplate ?? "") !== "" && <button type="button" className="ux-button" onClick={() => setForm({ commitTemplate: "" })}>Clear template</button>}
+          <button type="button" className="ux-primary-button" disabled={busy} onClick={() => void save()}>Save</button>
+        </div>
+      </div>
     </Section>
   );
 }
@@ -492,7 +512,7 @@ export function RepoSettings(props: Props) {
       <div className="st-body">
         {tab === "identity" && <IdentityTab {...props} />}
         {tab === "hosting" && <HostingTab repositoryPath={props.repositoryPath} />}
-        {tab === "ai" && <AiTab busy={props.busy} run={props.run} />}
+        {tab === "ai" && <AiTab busy={props.busy} run={props.run} repositoryPath={props.repositoryPath} />}
         {tab === "performance" && <PerformanceTab {...props} />}
         {tab === "hooks" && <HooksTab {...props} />}
         {tab === "links" && <LinksTab {...props} />}

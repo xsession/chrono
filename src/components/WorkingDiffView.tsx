@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { WrapToggle } from "./WrapToggle";
 import type { WorkingTreeDiff } from "../types";
 import { api } from "../api";
 import { Icon } from "./Icon";
@@ -39,6 +40,7 @@ export function WorkingDiffView({ repositoryPath, file, onClose, onStageHunks }:
         <span className="ux-commit-diff-meta">
           <em>{diff ? (diff.status || "worktree") : "worktree"}</em>
           {diff && !diff.binary && <small><b>+{diff.additions}</b><i>−{diff.deletions}</i></small>}
+          <WrapToggle />
           {onStageHunks && <button className="ux-button" disabled={!diff || diff.binary} onClick={() => setStageOpen(true)} title="Select and stage individual unstaged hunks">Stage hunks</button>}
           <button className="ux-icon-button" onClick={onClose} title="Close diff" aria-label="Close diff">✕</button>
         </span>

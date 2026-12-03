@@ -521,6 +521,7 @@ export const api = {
   ghIssues: (path: string, ref: GithubRemoteRef, query: string) => invoke<{ total: number; items: GithubIssueSummary[] }>("gh_issues", { path, ...ref, query }),
   ghIssue: (path: string, ref: GithubRemoteRef, number: number) => invoke<GithubIssueDetail>("gh_issue", { path, ...ref, number }),
   ghIssueUpdate: (path: string, ref: GithubRemoteRef, number: number, patch: { title?: string; body?: string; state?: "open" | "closed"; labels?: string[]; assignees?: string[]; milestone?: number | null }) => invoke<null>("gh_issue_update", { path, ...ref, number, patch }),
+  ghAttach: (path: string, ref: GithubRemoteRef, file: { name: string; type: string; base64: string }) => invoke<{ url: string; markdown: string; path: string }>("gh_attach", { path, ...ref, ...file }),
   ghIssueCreate: (path: string, ref: GithubRemoteRef, issue: { title: string; body: string; labels: string[]; assignees: string[] }) => invoke<{ number: number; htmlUrl: string }>("gh_issue_create", { path, ...ref, ...issue }),
   ghRepoOptions: (path: string, ref: GithubRemoteRef) => invoke<GithubRepoOptions>("gh_repo_options", { path, ...ref }),
   ghIssueBranch: (path: string, name: string, base: string, issueUrl: string) => invoke<null>("gh_issue_branch", { path, name, base, issueUrl }),

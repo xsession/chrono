@@ -13,7 +13,8 @@ import path from "node:path";
 import { AppError, invalidError } from "./lib/errors.ts";
 import { workspacesFile } from "./workspaces.ts";
 import { commitSubmodules } from "./nestedCommit.ts";
-import { finishStream, runGitStreaming } from "./lib/streams.ts";
+import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
+import { initializedSubmodules, submoduleBulk, unpublishedDetached } from "./submodules.ts";
 
 /** Run with live output when a stream id is supplied; throws like `checked`. */
 async function streamed(root: string, args: string[], streamId: string | null | undefined): Promise<CommandResult> {
@@ -330,10 +331,38 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   if (options.force) args.push("--force-with-lease");
   if (options.setUpstream || !hasUpstream) args.push("--set-upstream");
   if (options.tags) args.push("--follow-tags");
-  if (options.recurseSubmodules) args.push("--recurse-submodules=on-demand");
+  // git push --recurse-submodules=on-demand hands this refspec to every
+  // submodule, which fails where the submodule has no such branch (issue
+  // #21). So the submodules are pushed first, each to its own upstream, and
+  // git only checks that the commits the parent points to are on a remote.
+  if (options.recurseSubmodules) args.push("--recurse-submodules=check");
   if (options.streamId) args.push("--progress");
   args.push(remote, `refs/heads/${branch}:refs/heads/${hasUpstream && !options.remote ? upstream.stdout.trim().slice(remote.length + 1) : branch}`);
-  return streamed(root, args, options.streamId);
+  if (!options.recurseSubmodules) return streamed(root, args, options.streamId);
+  const log = (text: string) => { if (options.streamId) appendStream(options.streamId, `${text}\n`); };
+  try {
+    const stranded = await unpublishedDetached(root);
+    if (stranded.length) throw new AppError("command", `${stranded.join(", ")} ${stranded.length === 1 ? "has" : "have"} a detached commit that is on no remote; the parent would point at a commit nobody can fetch. Put ${stranded.length === 1 ? "it" : "them"} on a branch (Submodules → Attach to branch, or create a branch there), then push again. Nothing was pushed.`);
+    const paths = await initializedSubmodules(root);
+    if (paths.length) {
+      log(`Pushing ${paths.length} submodule(s), nested ones first`);
+      const results = await submoduleBulk(root, "push", paths);
+      for (const result of results) log(`  ${result.path}: ${result.status === "ok" ? "" : `${result.status}, `}${result.message}`);
+      const failed = results.filter((result) => result.status === "failed");
+      if (failed.length) throw new AppError("command", `pushing submodules failed: ${failed.map((result) => `${result.path}: ${result.message}`).join("; ")}`);
+    }
+  } catch (error) {
+    if (options.streamId) { log(String((error as Error).message ?? error)); finishStream(options.streamId, 1); }
+    throw error;
+  }
+  try {
+    return await streamed(root, args, options.streamId);
+  } catch (error) {
+    const message = String((error as Error).message);
+    // Name the way out when a submodule commit is on no remote (detached work).
+    if (/not be found on any remote|recurse-submodules/i.test(message)) throw new AppError("command", `${message} — push those submodules' commits to a branch first (put a detached submodule on a branch: Submodules → Attach to branch)`);
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@ import type {
 import { api } from "../api";
 import { parseConflictBlocks, replaceConflictBlock } from "../conflictMarkers";
 import { Icon } from "./Icon";
+import { baseMarks, resultOrigins, sideMarks, splitLines, type LineMark, type Origin } from "../mergeView";
 
 type Props = {
   repositoryPath: string;
@@ -32,12 +33,24 @@ function formatSize(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
-function StagePreview({ label, stage }: { label: string; stage: ConflictStage | null }) {
+/** One line with its changed characters highlighted. */
+function MarkedLine({ text, mark }: { text: string; mark: LineMark | undefined }) {
+  const span = mark?.span;
+  return (
+    <div className={`ux-merge-line is-${mark?.kind ?? "same"}${mark?.by ? ` by-${mark.by}` : ""}`}>
+      {span ? <>{text.slice(0, span.from)}<mark>{text.slice(span.from, span.to)}</mark>{text.slice(span.to)}</> : text || " "}
+    </div>
+  );
+}
+
+const ORIGIN_LABEL: Record<Origin, string> = { base: "unchanged", current: "yours", incoming: "theirs", both: "both sides", edited: "edited by hand", conflict: "unresolved", marker: "marker" };
+
+function StagePreview({ label, stage, marks, changed }: { label: string; stage: ConflictStage | null; marks?: LineMark[]; changed?: number }) {
   return (
     <section className="ux-conflict-stage">
       <header>
         <strong>{label}</strong>
-        {stage && <span>{stage.kind === "gitlink" ? "submodule" : stage.kind === "symlink" ? "symlink" : formatSize(stage.size)}</span>}
+        {stage && <span>{changed !== undefined && changed > 0 ? `${changed} changed line${changed === 1 ? "" : "s"} · ` : ""}{stage.kind === "gitlink" ? "submodule" : stage.kind === "symlink" ? "symlink" : formatSize(stage.size)}</span>}
       </header>
       {!stage && <div className="ux-stage-empty"><Icon name="minus" /><span>Deleted on this side</span></div>}
       {stage?.kind === "gitlink" && (
@@ -52,7 +65,9 @@ function StagePreview({ label, stage }: { label: string; stage: ConflictStage | 
       {stage?.truncated && (
         <div className="ux-stage-special"><span>Too large for inline editing</span><code>{stage.oid.slice(0, 12)}</code><small>{formatSize(stage.size)}</small></div>
       )}
-      {stage?.kind === "blob" && !stage.binary && !stage.truncated && <pre>{stage.text ?? ""}</pre>}
+      {stage?.kind === "blob" && !stage.binary && !stage.truncated && (marks
+        ? <pre className="ux-merge-lines">{splitLines(stage.text).map((line, index) => <MarkedLine key={index} text={line} mark={marks[index]} />)}</pre>
+        : <pre>{stage.text ?? ""}</pre>)}
     </section>
   );
 }
@@ -106,6 +121,33 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
   }, [repositoryPath, selectedPath]);
 
   const markerBlocks = useMemo(() => parseConflictBlocks(mergedText), [mergedText]);
+  const [resultView, setResultView] = useState<"edit" | "preview">(() => (localStorage.getItem("chrono.merge.view") === "preview" ? "preview" : "edit"));
+  const chooseResultView = (view: "edit" | "preview") => { setResultView(view); localStorage.setItem("chrono.merge.view", view); };
+  // What each side changed against the base (issue #20).
+  const sides = useMemo(() => {
+    const text = (stage: ConflictStage | null) => (stage?.kind === "blob" && !stage.binary && !stage.truncated ? splitLines(stage.text) : null);
+    const base = text(detail?.base ?? null) ?? [];
+    const current = text(detail?.current ?? null);
+    const incoming = text(detail?.incoming ?? null);
+    if (!current && !incoming) return null;
+    const currentMarks = current ? sideMarks(base, current) : undefined;
+    const incomingMarks = incoming ? sideMarks(base, incoming) : undefined;
+    return {
+      base, current: current ?? [], incoming: incoming ?? [],
+      baseMarks: baseMarks(base, current ?? [], incoming ?? []),
+      currentMarks, incomingMarks,
+      currentChanged: currentMarks?.filter((mark) => mark.kind !== "same").length ?? 0,
+      incomingChanged: incomingMarks?.filter((mark) => mark.kind !== "same").length ?? 0,
+    };
+  }, [detail]);
+  // Where every line of the result comes from.
+  const resultLines = useMemo(() => splitLines(mergedText), [mergedText]);
+  const origins = useMemo(() => (sides && resultView === "preview" ? resultOrigins(sides.base, sides.current, sides.incoming, resultLines) : null), [sides, resultLines, resultView]);
+  const originCounts = useMemo(() => {
+    const counts = new Map<Origin, number>();
+    for (const origin of origins ?? []) if (origin !== "marker") counts.set(origin, (counts.get(origin) ?? 0) + 1);
+    return counts;
+  }, [origins]);
   const selectedSummary = conflicts.find((item) => item.path === selectedPath) ?? null;
   const textEditable = Boolean(detail)
     && !detail!.workingBinary
@@ -208,9 +250,9 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
         {detail ? (
           <>
             <div className="ux-conflict-stages">
-              <StagePreview label={detail.labels.base} stage={detail.base} />
-              <StagePreview label={detail.labels.current} stage={detail.current} />
-              <StagePreview label={detail.labels.incoming} stage={detail.incoming} />
+              <StagePreview label={detail.labels.base} stage={detail.base} marks={sides?.baseMarks} />
+              <StagePreview label={detail.labels.current} stage={detail.current} marks={sides?.currentMarks} changed={sides?.currentChanged} />
+              <StagePreview label={detail.labels.incoming} stage={detail.incoming} marks={sides?.incomingMarks} changed={sides?.incomingChanged} />
             </div>
 
             <section className="ux-merge-result">
@@ -220,6 +262,12 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                   <span>{selectedCanEdit ? markerBlocks.length ? `${markerBlocks.length} unresolved block${markerBlocks.length === 1 ? "" : "s"}` : "Ready to stage" : "Side selection only for this conflict type"}</span>
                 </div>
                 <div>
+                  {selectedCanEdit && sides && (
+                    <span className="gk-seg ux-merge-view-toggle" role="tablist" aria-label="Merged result view">
+                      <button type="button" role="tab" aria-selected={resultView === "edit"} className={resultView === "edit" ? "is-active" : ""} onClick={() => chooseResultView("edit")}>Edit</button>
+                      <button type="button" role="tab" aria-selected={resultView === "preview"} className={resultView === "preview" ? "is-active" : ""} onClick={() => chooseResultView("preview")} title="Every line of the result, coloured by where it comes from">Preview</button>
+                    </span>
+                  )}
                   {selectedCanEdit && <button className="ux-button" disabled={pending !== null} onClick={() => setMergedText(detail.workingText ?? detail.current?.text ?? detail.incoming?.text ?? "")}>Reset working copy</button>}
                   {selectedCanEdit && (
                     <button
@@ -248,7 +296,23 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                 </div>
               )}
 
-              {selectedCanEdit ? (
+              {selectedCanEdit && resultView === "preview" && origins && (
+                <div className="ux-merge-preview" aria-label={`What ${detail.path} becomes`}>
+                  <div className="ux-merge-legend">
+                    {(["current", "incoming", "both", "base", "edited", "conflict"] as Origin[]).map((origin) => (
+                      <span key={origin} className={`is-${origin}`}><i />{origin === "current" ? detail.labels.current || "yours" : origin === "incoming" ? detail.labels.incoming || "theirs" : ORIGIN_LABEL[origin]} <b>{originCounts.get(origin) ?? 0}</b></span>
+                    ))}
+                  </div>
+                  <pre className="ux-merge-lines ux-merge-result-lines">
+                    {resultLines.map((line, index) => (
+                      <div key={index} className={`ux-merge-line origin-${origins[index]}`} title={ORIGIN_LABEL[origins[index]]}>
+                        <span className="ux-merge-no">{index + 1}</span>{line || " "}
+                      </div>
+                    ))}
+                  </pre>
+                </div>
+              )}
+              {selectedCanEdit && resultView === "preview" && origins ? null : selectedCanEdit ? (
                 <textarea
                   aria-label={`Merged result for ${detail.path}`}
                   value={mergedText}
