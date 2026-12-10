@@ -61,6 +61,13 @@ Browser (React 19)  ──WebSocket /api/rpc──────▶  Node server (
   pool of git processes, so one repository never queues behind another.
   Identical reads that run at the same time share one process, but never
   across a write. Reads for a tab you have left are killed; writes never are.
+- Switching tabs reloads nothing when nothing changed. The server watches
+  every open tab's repository, and the client keeps what it read from each
+  one until the watcher reports a change, a write is sent, or you refresh
+  (F5). Going back to an unchanged tab asks the server nothing; a tab whose
+  repository changed while it was in the background reloads on return. This
+  needs file events: a repository the server can only poll is reloaded on
+  every switch, as before.
 
 - `server/` — the full TypeScript backend. Every former Tauri command is now a
   `POST /api/<command>` route (see `server/index.ts` for the route table).
@@ -264,6 +271,26 @@ nested several levels deep.
   it checks again; *Push* is ready once nothing is left (*Push anyway* is
   always there). Submodules with nothing new are never pushed, so
   read-only upstream repositories are not touched.
+- **Add a submodule** with the **+** on the SUBMODULES section, *Add
+  submodule…* in the submodule map, *Submodule Add…* in the explorer's menu,
+  or the command palette. Give the repository's URL (or a local folder), the
+  folder it goes in (empty: its own name; `libs/` means inside `libs`) and
+  optionally the branch to follow. It is cloned with its own submodules, and
+  the result is staged with `.gitmodules` for you to commit.
+- **Work inside submodules is protected.**
+  - Before anything checks out another commit in a submodule (pull with
+    submodules, update, *Update to remote*), commits on a detached HEAD that
+    no branch, tag or remote holds are kept on a branch `chrono/kept-<commit>`.
+  - Staging a submodule from the parent is refused while it has unresolved
+    conflicts (it would mark them resolved), unstaging never ends a merge
+    under way inside it, and a commit from the parent does not conclude a
+    submodule's merge, rebase, cherry-pick or revert.
+  - A commit made in a detached submodule goes on the branch whose tip it
+    sits on (the tracked branch first), not on no branch.
+  - *Discard* on a submodule row resets the submodule to the commit the
+    repository records (uncommitted changes and untracked files inside are
+    deleted, nested submodules too; commits made there stay on their
+    branch). *Discard all* says so and does the same for changed submodules.
 - **Remove a submodule** from the SUBMODULES section's or the submodule
   map's right-click menu (*Remove from repository…*). It unregisters the
   submodule, removes its folder, its `.gitmodules` entry (the file itself

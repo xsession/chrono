@@ -8,6 +8,7 @@ import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { askChoice, askConfirm, askFields, askText } from "../DialogHost";
 import { ExplorerDialogView, type ExplorerDialog } from "./ExplorerDialogs";
 import { pushToast } from "../../toastBus";
+import { addSubmoduleFlow } from "../gk/SubmoduleMap";
 import { SplitHandle } from "../SplitHandle";
 import { ColumnGrip, useStoredColumns, useStoredWidth } from "../ColumnGrip";
 
@@ -413,6 +414,7 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
         { id: "lfspull", icon: "download", label: "LFS pull", onSelect: () => exec("LFS pull", () => api.workflow(repositoryPath, { operation: "lfs_pull", args: [] })) },
       ] },
       { id: "submodule", label: "Submodule Update…", icon: "submodule", disabled: busy, onSelect: () => exec("Submodule update", () => (single?.type === "submodule" ? api.explorerAction(repositoryPath, { action: "submodule_update", files }) : api.workflow(repositoryPath, { operation: "submodule_update", args: [] }))) },
+      { id: "submodule-add", label: "Submodule Add…", icon: "plus", disabled: busy, onSelect: () => void addSubmoduleFlow(repositoryPath, exec, background ? dir : single?.type === "dir" ? single.path : parentOf(singlePath)) },
       { kind: "separator", id: "s8" },
       { id: "patch", label: "Create Patch…", icon: "patch", disabled: !hasModified, onSelect: () => setDialog({ kind: "patch", files }) },
       { id: "applypatch", icon: "patch", label: "Apply Patch…", onSelect: () => setDialog({ kind: "apply-patch", dir: background ? dir : single?.type === "dir" ? single.path : parentOf(singlePath) }) },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { abandonRepositoryReads, api, getApiConnection, isAbandoned, saveApiConnection } from "./api";
+import { abandonRepositoryReads, api, getApiConnection, isAbandoned, onRepositoryChange, repositoryStamp, repositoryVouched, saveApiConnection, touchRepository, watchRepositories } from "./api";
 import { Capacitor } from "@capacitor/core";
 import type { SubmodulePushIssue, BranchRecord, CommitRecord, FileChange, ForkStatus, RepositoryOperationAction, RepositoryOperationState, RepositorySummary, Workspace } from "./types";
 import { HISTORY_PAGE_SIZE, addHistoryPage, summarizeHistoryWindow, type HistorySegment } from "./historyWindow";
@@ -33,7 +33,7 @@ import { GitIntelligencePanel } from "./components/GitIntelligencePanel";
 import { GkToolbar } from "./components/gk/GkToolbar";
 import { GkLeftPanel } from "./components/gk/GkLeftPanel";
 import { GkWipPanel } from "./components/gk/GkWipPanel";
-import { SubmoduleMap } from "./components/gk/SubmoduleMap";
+import { SubmoduleMap, addSubmoduleFlow } from "./components/gk/SubmoduleMap";
 import { LineStagingDiff } from "./components/gk/LineStagingDiff";
 import { FileExplorer } from "./components/explorer/FileExplorer";
 import { DialogHost, askConfirm, askText } from "./components/DialogHost";
@@ -187,6 +187,9 @@ export default function App() {
   // Per-tab snapshots: switching to a tab shows its last known state at once
   // and refreshes it in the background, instead of waiting for git.
   const snapshotsRef = useRef(new Map<string, RepositorySnapshot>());
+  // The repository's stamp (api.ts) its tab's data was loaded under: a tab
+  // whose stamp did not move since is shown from its snapshot with no reload.
+  const loadedStampRef = useRef(new Map<string, number>());
   const [revalidating, setRevalidating] = useState(false);
   // A repository being opened with nothing to show yet (no cached snapshot).
   const [opening, setOpening] = useState<{ path: string; since: number } | null>(null);
@@ -209,7 +212,12 @@ export default function App() {
     const requestId = ++historyRequestRef.current;
     setHistoryLoadingDirection(null);
     const switching = repositoryPath !== path;
+    // Reloading the repository on screen (after an action, or asked for by
+    // the user) must reach git: nothing remembered is good enough.
+    if (!switching) touchRepository(repositoryPath);
+    const stamp = repositoryStamp(repositoryPath);
     const snapshot = switching ? snapshotsRef.current.get(repositoryPath) : undefined;
+    const unchanged = Boolean(snapshot) && repositoryVouched(repositoryPath) && loadedStampRef.current.get(repositoryPath) === stamp;
     if (snapshot) {
       setPath(repositoryPath);
       setSummary(snapshot.summary);
@@ -221,8 +229,9 @@ export default function App() {
       setUndoState(snapshot.undoState);
       setWipSelected(false); setWipDiff(null);
       setRefreshKey((value) => value + 1);
-      setMessage(`${snapshot.summary.name} · updating…`);
+      setMessage(unchanged ? snapshot.summary.name : `${snapshot.summary.name} · updating…`);
     }
+    if (unchanged) { setBusy(false); setRevalidating(false); setOpening(null); return; }
     const background = Boolean(snapshot) || (!switching && Boolean(summary));
     if (background) setRevalidating(true); else setBusy(true);
     if (switching && !snapshot) {
@@ -239,6 +248,7 @@ export default function App() {
         api.undoState(repositoryPath).catch(() => null)
       ]);
       if (requestId !== historyRequestRef.current) return;
+      loadedStampRef.current.set(repositoryPath, stamp);
       setPath(repositoryPath);
       setSummary(nextSummary);
       setHistorySegments([{ offset: 0, page: nextHistory }]);
@@ -282,36 +292,39 @@ export default function App() {
       const live = liveRef.current;
       if (live.busy) return; // the running action refreshes when it finishes
       if (gitChanged && live.atTop) { await live.refresh(target); setLiveTick((value) => value + 1); return; }
+      const stamp = repositoryStamp(target);
       const [nextChanges, nextSummary, nextBranches] = await Promise.all([
         api.status(target),
         gitChanged ? api.summary(target) : Promise.resolve(null),
         gitChanged ? api.branches(target) : Promise.resolve(null),
       ]);
       if (stopped) return;
+      // Only the status moved and it is loaded again: the tab is current.
+      if (!gitChanged && loadedStampRef.current.get(target) === stamp - 1) loadedStampRef.current.set(target, stamp);
       setChanges(nextChanges);
       if (nextSummary) setSummary(nextSummary);
       if (nextBranches) setBranches(nextBranches);
       if (nextChanges.length === 0) { setWipSelected(false); setWipDiff(null); }
       setLiveTick((value) => value + 1);
     };
-    void (async () => {
-      let seen = -1;
-      let seenGit = -1;
-      while (!stopped) {
-        try {
-          const change = await api.waitForChange(target, seen);
-          if (stopped) return;
-          if (seen >= 0 && change.version !== seen) await update(change.gitVersion !== seenGit).catch(() => undefined);
-          seen = change.version;
-          seenGit = change.gitVersion;
-        } catch (error) {
-          if (stopped || isAbandoned(error)) return;
-          await new Promise((resolve) => setTimeout(resolve, 2000)); // backend restarting: try again
-        }
-      }
-    })();
-    return () => { stopped = true; };
+    // One update at a time; changes arriving meanwhile are folded into the next.
+    let running = false;
+    let queued: boolean | null = null;
+    const changed = async (gitChanged: boolean) => {
+      if (running) { queued = (queued ?? false) || gitChanged; return; }
+      running = true;
+      try { await update(gitChanged); } catch { /* shown by the next refresh */ }
+      running = false;
+      if (queued !== null && !stopped) { const next = queued; queued = null; void changed(next); }
+    };
+    const unsubscribe = onRepositoryChange((changedPath, gitChanged) => { if (changedPath === target && !stopped) void changed(gitChanged); });
+    return () => { stopped = true; unsubscribe(); };
   }, [path]);
+
+  // Every open tab is watched, not only the one on screen: that is how a tab
+  // knows on return whether its repository changed while it was away.
+  useEffect(() => { watchRepositories(path && !repoTabs.includes(path) ? [...repoTabs, path] : repoTabs, path); }, [repoTabs, path]);
+  useEffect(() => () => watchRepositories([], ""), []);
 
   const trustUntrusted = useCallback(async () => {
     if (!untrusted) return;
@@ -952,6 +965,7 @@ export default function App() {
     { id: "landscape", title: "Open codebase landscape map", category: "Explore", keywords: ["map", "islands", "imports", "dependencies", "architecture", "terrain"], disabled: !path, run: () => setView("landscape") },
     { id: "refs", title: "Open references browser", category: "Repository", keywords: ["branches", "remotes", "tags", "worktrees", "stashes", "submodules"], disabled: !path, run: () => setView("refs") },
     { id: "stashes", title: "Manage stashes", category: "Repository", disabled: !path, run: () => setView("stashes") },
+    { id: "submodule-add", title: "Add submodule…", category: "Repository", keywords: ["submodule", "add", "clone"], disabled: !path || operationActive, run: () => void addSubmoduleFlow(path, runRepositoryAction) },
     { id: "recovery", title: "Open recovery & maintenance", category: "Repository", keywords: ["reflog", "fsck", "lfs"], disabled: !path, run: () => setView("recovery") },
     { id: "sidebar", title: sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar", category: "View", shortcut: "Ctrl+B", run: () => setSidebarCollapsed((value) => !value) },
     { id: "cherry", title: "Open UI workbench", category: "Developer", run: () => setView("cherry") }

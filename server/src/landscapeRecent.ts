@@ -44,7 +44,9 @@ const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 
 async function commitsIn(dir: string, prefix: string, range: Range, files: Record<string, RecentFile>): Promise<{ count: number; capped: boolean }> {
   const log = await runGit(dir, [
-    "log", "--no-merges", "--no-renames", `--since=${iso(range.since)}`, ...(range.until !== null ? [`--until=${iso(range.until)}`] : []), `-n${range.cap}`,
+    // git cannot represent dates before 1970 (it then guesses, differently
+    // from day to day): a window reaching that far back simply has no start.
+    "log", "--no-merges", "--no-renames", ...(range.since > 86_400 ? [`--since=${iso(range.since)}`] : []), ...(range.until !== null ? [`--until=${iso(range.until)}`] : []), `-n${range.cap}`,
     `--format=${CONTROL}%ct`, "--name-only", "-z",
   ]);
   if (log.code !== 0) return { count: 0, capped: false }; // e.g. no commits yet

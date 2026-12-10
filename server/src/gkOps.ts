@@ -15,7 +15,7 @@ import { workspacesFile } from "./workspaces.ts";
 import { commitSubmodules, submodulesOf } from "./nestedCommit.ts";
 import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
 import { diffRevisions, type RevisionDiff } from "./repo.ts";
-import { attachDetachedSubmodules, initializedSubmodules, pushFailureHint, submoduleBulk, unpublishedDetached, withAttachedSubmodules } from "./submodules.ts";
+import { aroundSubmoduleUpdate, attachDetachedSubmodules, initializedSubmodules, keepDetachedWork, pushFailureHint, submoduleBulk, unpublishedDetached } from "./submodules.ts";
 
 /** Run with live output when a stream id is supplied; throws like `checked`. */
 async function streamed(root: string, args: string[], streamId: string | null | undefined): Promise<CommandResult> {
@@ -26,6 +26,7 @@ async function streamed(root: string, args: string[], streamId: string | null | 
   return { stdout: out.stdout, stderr: out.stderr, exitCode: 0 };
 }
 import {
+  worktreeStatus,
   parseNumstat,
   checked,
   checkedStdout,
@@ -368,9 +369,10 @@ export async function pull(inputPath: string, mode: PullMode, streamId: string |
     default: throw invalidError("pull mode must be fetch, ff, ff-only or rebase");
   }
   if (!recurseSubmodules || mode === "fetch") return streamed(inputPath, args, streamId);
-  // `submodule update` detaches every submodule it moves; those whose new
-  // commit is a branch tip go back on that branch.
-  return withAttachedSubmodules(inputPath, await streamedSteps(inputPath, [args, update], streamId));
+  // `submodule update` detaches every submodule it moves: commits on a
+  // detached HEAD that nothing else holds are kept on a branch first, and
+  // afterwards checkouts sitting on a branch tip go back on that branch.
+  return aroundSubmoduleUpdate(inputPath, [], true, () => streamedSteps(inputPath, [args, update], streamId));
 }
 
 /** Initializes and updates every submodule recursively (`git submodule update
@@ -378,7 +380,7 @@ export async function pull(inputPath: string, mode: PullMode, streamId: string |
 export async function updateSubmodules(inputPath: string, options: { remote?: boolean; streamId?: string | null } = {}): Promise<CommandResult> {
   const root = await repositoryRoot(inputPath);
   const progress = options.streamId ? ["--progress"] : [];
-  return withAttachedSubmodules(root, await streamedSteps(root, [
+  return aroundSubmoduleUpdate(root, [], Boolean(options.remote), () => streamedSteps(root, [
     ["submodule", "sync", "--recursive"],
     ["submodule", "update", "--init", "--recursive", ...(options.remote ? ["--remote"] : []), ...progress],
   ], options.streamId));
@@ -443,8 +445,23 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   // git only checks that the commits the parent points to are on a remote.
   if (recurse) args.push("--recurse-submodules=check"); // otherwise the user's own setting (no or check) applies
   if (options.streamId) args.push("--progress");
-  args.push(remote, `refs/heads/${branch}:refs/heads/${hasUpstream && !options.remote ? upstream.stdout.trim().slice(remote.length + 1) : branch}`);
-  if (!recurse) return pushWithHints(root, args, options.streamId);
+  const target = hasUpstream && !options.remote ? upstream.stdout.trim().slice(remote.length + 1) : branch;
+  args.push(remote, `refs/heads/${branch}:refs/heads/${target}`);
+  // Nothing new for the remote: say so without connecting. A repository you
+  // cannot write to (a submodule's upstream opened in its own tab) answers 403
+  // even to an empty push, because the server checks access first.
+  const nothingToPush = async (): Promise<CommandResult | null> => {
+    if (options.force || options.tags) return null;
+    const ref = `refs/remotes/${remote}/${target}`;
+    if ((await runGit(root, ["rev-parse", "-q", "--verify", ref])).code !== 0) return null;
+    const ahead = Number((await runGit(root, ["rev-list", "--count", `${ref}..refs/heads/${branch}`])).stdout.trim()) || 0;
+    if (ahead) return null;
+    if (!hasUpstream) await runGit(root, ["branch", "--set-upstream-to", `${remote}/${target}`, branch]);
+    const text = `Nothing to push: ${branch} has no commits that ${remote}/${target} lacks.${hasUpstream ? "" : ` (${branch} now tracks ${remote}/${target}.)`}\n`;
+    if (options.streamId) { appendStream(options.streamId, text); finishStream(options.streamId, 0); }
+    return { stdout: text, stderr: "", exitCode: 0 };
+  };
+  if (!recurse) return (await nothingToPush()) ?? pushWithHints(root, args, options.streamId);
   const log = (text: string) => { if (options.streamId) appendStream(options.streamId, `${text}\n`); };
   let failed: Array<{ path: string; message: string }> = [];
   try {
@@ -474,7 +491,7 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   const notPushed = failed.length ? `Not pushed: ${failed.map((result) => `${result.path} (${result.message})`).join("; ")}` : "";
   if (notPushed) log(notPushed);
   try {
-    const result = await pushWithHints(root, args, options.streamId);
+    const result = (await nothingToPush()) ?? await pushWithHints(root, args, options.streamId);
     return notPushed ? { ...result, stdout: `${result.stdout.replace(/\s+$/, "")}${result.stdout.trim() ? "\n" : ""}${notPushed}\n` } : result;
   } catch (error) {
     const message = String((error as Error).message);
@@ -540,14 +557,42 @@ export async function lastCommitMessage(inputPath: string): Promise<string> {
 
 /** Discard working-tree changes (GitKraken "Discard changes"): tracked files
  *  are restored from HEAD, untracked files are removed. */
-export async function discard(inputPath: string, files: string[] | null): Promise<CommandResult> {
+/** Puts submodules back to what `root` records for them: tracked changes and
+ *  untracked files inside (nested submodules too) are discarded and the
+ *  recorded commit is checked out. `git restore` and `git reset` in the parent
+ *  never reach into a submodule, so without this "Discard" on a submodule
+ *  row changed nothing. Commits on a detached HEAD that nothing else holds
+ *  are kept on a branch first; commits on a branch stay on that branch. */
+async function resetSubmodules(root: string, subs: string[]): Promise<string[]> {
+  if (!subs.length) return [];
+  const notes = await keepDetachedWork(root, subs, false).catch(() => [] as string[]);
+  const wipe = "git reset --hard -q && git clean -fd -q";
+  for (const sub of subs) {
+    const dir = path.join(root, sub);
+    if (await hasHead(dir)) await checked(dir, ["reset", "--hard", "-q"]);
+    await checked(dir, ["clean", "-fd", "-q"]);
+    await runGit(dir, ["submodule", "foreach", "--recursive", wipe]);
+  }
+  await checked(root, ["submodule", "update", "--force", "--recursive", "--", ...subs]);
+  notes.push(...await attachDetachedSubmodules(root, subs).catch(() => [] as string[]));
+  return notes;
+}
+
+/** `submodules` (discard all only): also reset the changed submodules. A
+ *  submodule named in `files` is always reset: that is what was asked. */
+export async function discard(inputPath: string, files: string[] | null, options: { submodules?: boolean } = {}): Promise<CommandResult> {
   const root = await repositoryRoot(inputPath);
   const headExists = await hasHead(root);
+  const checkouts = new Set(await submodulesOf(root));
   if (files === null) {
+    const changed = options.submodules
+      ? ((await worktreeStatus(root))?.entries ?? []).filter((entry) => entry.submodule && checkouts.has(entry.path)).map((entry) => entry.path)
+      : [];
     const results: CommandResult[] = [];
     if (headExists) results.push(await checked(root, ["reset", "--hard", "HEAD"]));
     results.push(await checked(root, ["clean", "-fd"]));
-    return { stdout: results.map((r) => r.stdout).join("\n"), stderr: "", exitCode: 0 };
+    const notes = await resetSubmodules(root, changed);
+    return { stdout: [...results.map((r) => r.stdout), ...notes].join("\n"), stderr: "", exitCode: 0 };
   }
   if (!files.length) throw invalidError("no files to discard");
   for (const file of files) if (!file || file.startsWith("-") || file.includes("\0") || /(^|\/)\.\.(\/|$)/.test(file)) throw invalidError("invalid path");
@@ -568,6 +613,8 @@ export async function discard(inputPath: string, files: string[] | null): Promis
   if (tracked.length && headExists) out.push((await checked(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", ...tracked.map((f) => `:(literal)${f}`)])).stdout);
   if (added.length) out.push((await checked(root, ["rm", "-f", "--quiet", "--", ...added.map((f) => `:(literal)${f}`)])).stdout);
   if (untracked.length) out.push((await checked(root, ["clean", "-f", "--", ...untracked.map((f) => `:(literal)${f}`)])).stdout);
+  // The index pointer is back at HEAD's (restore above); now the checkouts.
+  out.push(...await resetSubmodules(root, tracked.filter((file) => checkouts.has(file))));
   return { stdout: out.join("\n"), stderr: "", exitCode: 0 };
 }
 

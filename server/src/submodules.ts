@@ -11,7 +11,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { AppError } from "./lib/errors.ts";
-import { checkedStdout, repositoryRoot, runGit } from "./lib/git.ts";
+import { checkedStdout, gitErrorText, repositoryRoot, runGit, worktreeStatus, type WorktreeStatus } from "./lib/git.ts";
+import { finishStream, runGitStreaming } from "./lib/streams.ts";
 import { gitProcessEnv } from "./lib/gitCredentials.ts";
 
 export type SubmoduleState = "ok" | "drift" | "uninitialized" | "conflict";
@@ -123,7 +124,9 @@ interface Gitlink { path: string; recorded: string; stage: number; parent: strin
 
 /** Gitlinks of one repository (mode 160000 index entries), relative to it. */
 async function gitlinksOf(repo: string): Promise<Array<{ path: string; sha: string; stage: number }>> {
-  const output = await runGit(repo, ["ls-files", "--stage", "-z"]);
+  // Spelled like nestedCommit.submodulesOf: requests that arrive together
+  // (submodule tree, fork tree) then share one git process per repository.
+  const output = await runGit(repo, ["ls-files", "-s", "-z"]);
   if (output.code !== 0) return [];
   const result: Array<{ path: string; sha: string; stage: number }> = [];
   for (const record of output.stdout.split("\0")) {
@@ -194,6 +197,48 @@ export async function submoduleTree(inputPath: string): Promise<SubmoduleTree> {
 
   const modulesCache = new Map<string, Promise<ModulesFile>>();
   const modulesOf = (repo: string) => { let cached = modulesCache.get(repo); if (!cached) { cached = readModulesFile(repo); modulesCache.set(repo, cached); } return cached; };
+
+  // A full `git status` in every submodule is what made this slow (30
+  // submodules: 30 working-tree scans). A repository's status already says
+  // which of its submodules have changes inside, all the way down, so only
+  // those are scanned; clean ones get their branch from a cheap ref query.
+  const byLink = new Map(links.map((link) => [link.path, link]));
+  const statusCache = new Map<string, Promise<WorktreeStatus | null>>();
+  const statusOf = (repo: string) => { let cached = statusCache.get(repo); if (!cached) { cached = worktreeStatus(repo).catch(() => null); statusCache.set(repo, cached); } return cached; };
+  const reportCache = new Map<string, Promise<Set<string> | null>>();
+  /** Submodules of `repo` with changes inside, or null when its status cannot
+   *  tell (git is configured to ignore submodule changes there). */
+  const dirtyChildren = (repo: string) => {
+    let cached = reportCache.get(repo);
+    if (!cached) {
+      cached = (async () => {
+        const [ignoreConfig, ignoreModules, status] = await Promise.all([
+          runGit(repo, ["config", "--get-regexp", "^(submodule\\..*\\.ignore|diff\\.ignoresubmodules)$"]),
+          runGit(repo, ["config", "-f", ".gitmodules", "--get-regexp", "\\.ignore$"]),
+          statusOf(repo),
+        ]);
+        if (!status || ignoreConfig.stdout.trim() || ignoreModules.stdout.trim()) return null;
+        return new Set(status.entries.filter((entry) => entry.submodule && (entry.submodule.modified || entry.submodule.untracked)).map((entry) => entry.path));
+      })();
+      reportCache.set(repo, cached);
+    }
+    return cached;
+  };
+  const cleanCache = new Map<string, Promise<boolean>>();
+  const cleanInside = (linkPath: string): Promise<boolean> => {
+    let cached = cleanCache.get(linkPath);
+    if (!cached) {
+      cached = (async () => {
+        const link = byLink.get(linkPath)!;
+        if (link.parent && await cleanInside(link.parent)) return true;
+        const report = await dirtyChildren(link.parent ? path.join(root, link.parent) : root);
+        return report !== null && !report.has(link.parent ? link.path.slice(link.parent.length + 1) : link.path);
+      })();
+      cleanCache.set(linkPath, cached);
+    }
+    return cached;
+  };
+
   const nodes = await pool(links, 8, async (link): Promise<SubmoduleNode> => {
     const absolute = path.join(root, link.path);
     const state: SubmoduleState = link.stage !== 0 ? "conflict" : !link.head ? "uninitialized" : link.head !== link.recorded ? "drift" : "ok";
@@ -225,15 +270,50 @@ export async function submoduleTree(inputPath: string): Promise<SubmoduleTree> {
       node.url = modules.get(relativeToParent)?.url ?? null;
       return node;
     }
-    const [status, url] = await Promise.all([
-      runGit(absolute, ["status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty"]),
+    // One ref query gives the branch, its upstream with ahead/behind, and the
+    // remote's default branch (every git process is costly on a slow drive).
+    const [url, refs, clean] = await Promise.all([
       runGit(absolute, ["config", "--get", "remote.origin.url"]),
+      runGit(absolute, ["for-each-ref", "--format=%(HEAD)%00%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref:short)", "refs/heads", "refs/remotes/origin/HEAD"]),
+      cleanInside(link.path),
     ]);
-    if (status.code === 0) Object.assign(node, parsePorcelainV2(status.stdout));
-    const wanted = await trackingBranch(modules, relativeToParent, absolute);
+    const refLines = refs.stdout.split("\n").map((line) => line.split("\0"));
+    const current = refLines.find((fields) => fields[0] === "*");
+    if (current) {
+      node.branch = current[1].replace(/^refs\/heads\//, "") || null;
+      node.upstream = current[2] || null;
+      node.ahead = Number(/ahead (\d+)/.exec(current[3] ?? "")?.[1] ?? 0);
+      node.behind = Number(/behind (\d+)/.exec(current[3] ?? "")?.[1] ?? 0);
+    }
+    const originDefault = refLines.find((fields) => fields[1] === "refs/remotes/origin/HEAD")?.[4]?.replace(/^origin\//, "") ?? "";
+    if (!clean) {
+      const status = await statusOf(absolute);
+      if (status) {
+        node.branch = status.branch;
+        node.upstream = status.upstream;
+        node.ahead = status.ahead;
+        node.behind = status.behind;
+        for (const entry of status.entries) {
+          if (entry.code === "??") node.untracked += 1;
+          else if (entry.code.includes("U") || entry.code === "AA" || entry.code === "DD") node.conflicts += 1;
+          // A nested submodule that is only dirty inside is its own node's
+          // business; one that moved to another commit is a change here.
+          else if (!entry.submodule || entry.submodule.commit) node.changes += 1;
+        }
+      }
+    }
+    const configured = modules.get(relativeToParent)?.branch ?? "";
+    const wanted = originDefault
+      ? { branch: configured && configured !== "." ? configured : originDefault, remote: "origin" }
+      : await trackingBranch(modules, relativeToParent, absolute); // no origin/HEAD: look at the other remotes
     if (wanted) {
-      const behind = await runGit(absolute, ["rev-list", "--count", `HEAD..refs/remotes/origin/${wanted}`]);
-      if (behind.code === 0) node.tracking = { branch: wanted, behind: Number(behind.stdout.trim()) || 0 };
+      if (node.upstream === `${wanted.remote}/${wanted.branch}`) {
+        // The checked-out branch tracks it: the counts are already known.
+        node.tracking = { branch: wanted.branch, behind: node.behind };
+      } else {
+        const behind = await runGit(absolute, ["rev-list", "--count", `HEAD..refs/remotes/${wanted.remote}/${wanted.branch}`]);
+        if (behind.code === 0) node.tracking = { branch: wanted.branch, behind: Number(behind.stdout.trim()) || 0 };
+      }
     }
     node.url = url.code === 0 ? url.stdout.trim() || null : null;
     if (state === "drift") {
@@ -302,12 +382,11 @@ export async function submoduleAction(inputPath: string, action: SubmoduleAction
     const where = target ? path.join(root, target) : root;
     return checkedStdout(where, target ? ["fetch", "--all", "--prune"] : ["fetch", "--all", "--prune", "--recurse-submodules=yes"]);
   }
-  const output = await checkedStdout(cwd, args[action]);
   if (action === "init" || action === "update" || action === "update_remote") {
-    const attached = await attachDetachedSubmodules(root, target ? [target] : []).catch(() => []);
-    if (attached.length) return `${output.replace(/\s+$/, "")}${output.trim() ? "\n" : ""}Back on their branches: ${attached.join("; ")}`;
+    const updated = await aroundSubmoduleUpdate(root, target ? [target] : [], action === "update_remote", async () => ({ stdout: await checkedStdout(cwd, args[action]) }));
+    return updated.stdout;
   }
-  return output;
+  return checkedStdout(cwd, args[action]);
 }
 
 // ---------------------------------------------------------------------------
@@ -547,12 +626,20 @@ async function readModulesFile(repoAbsolute: string): Promise<ModulesFile> {
   return result;
 }
 
-/** Branch a submodule is meant to follow: `.gitmodules` branch, else the remote's default. */
-async function trackingBranch(modules: ModulesFile, relative: string, absolute: string): Promise<string | null> {
+/** Branch a submodule is meant to follow, and on which remote: the
+ *  `.gitmodules` branch, else the remote's default branch. The remote is
+ *  `origin` when there is one, else the first remote (a submodule cloned from
+ *  a local mirror may have no `origin` at all). */
+async function trackingBranch(modules: ModulesFile, relative: string, absolute: string): Promise<{ branch: string; remote: string } | null> {
   const configured = modules.get(relative)?.branch ?? "";
-  if (configured && configured !== ".") return configured;
-  const head = await runGit(absolute, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  return head.code === 0 ? head.stdout.trim().replace(/^origin\//, "") : null;
+  const viaOrigin = await runGit(absolute, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (viaOrigin.code === 0) return { branch: configured && configured !== "." ? configured : viaOrigin.stdout.trim().replace(/^origin\//, ""), remote: "origin" };
+  const remotes = (await runGit(absolute, ["remote"])).stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  const remote = remotes.includes("origin") ? "origin" : remotes[0];
+  if (!remote) return null;
+  if (configured && configured !== ".") return { branch: configured, remote };
+  const head = await runGit(absolute, ["symbolic-ref", "--short", `refs/remotes/${remote}/HEAD`]);
+  return head.code === 0 ? { branch: head.stdout.trim().slice(remote.length + 1), remote } : null;
 }
 
 /** Puts a detached submodule on a branch without moving it: only switches
@@ -561,21 +648,23 @@ async function attachToBranch(parentAbsolute: string, relative: string, absolute
   const current = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);
   if (current.code === 0) return `already on ${current.stdout.trim()}`;
   const head = (await runGit(absolute, ["rev-parse", "HEAD"])).stdout.trim();
-  const wanted = await trackingBranch(await readModulesFile(parentAbsolute), relative, absolute);
-  if (wanted) {
+  const tracked = await trackingBranch(await readModulesFile(parentAbsolute), relative, absolute);
+  const wanted = tracked?.branch ?? null;
+  if (tracked && wanted) {
+    const upstream = `${tracked.remote}/${wanted}`;
     const local = await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/heads/${wanted}`]);
     if (local.code === 0 && local.stdout.trim() === head) { await checkedStdout(absolute, ["switch", wanted]); return `ok:switched to ${wanted}`; }
-    const remote = await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${wanted}`]);
+    const remote = await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/remotes/${upstream}`]);
     // A local branch that is only behind can be fast-forwarded, but only when
     // HEAD is that branch's tip on the remote: never onto other work.
     if (local.code === 0 && remote.code === 0 && remote.stdout.trim() === head && (await runGit(absolute, ["merge-base", "--is-ancestor", local.stdout.trim(), head])).code === 0) {
       await checkedStdout(absolute, ["branch", "-f", wanted, head]);
       await checkedStdout(absolute, ["switch", wanted]);
-      return `ok:fast-forwarded ${wanted} to origin/${wanted} and switched to it`;
+      return `ok:fast-forwarded ${wanted} to ${upstream} and switched to it`;
     }
     if (local.code !== 0 && remote.code === 0 && remote.stdout.trim() === head) {
-      await checkedStdout(absolute, ["switch", "-c", wanted, "--track", `origin/${wanted}`]);
-      return `ok:created ${wanted} tracking origin/${wanted}`;
+      await checkedStdout(absolute, ["switch", "-c", wanted, "--track", upstream]);
+      return `ok:created ${wanted} tracking ${upstream}`;
     }
   }
   const pointing = await runGit(absolute, ["for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)", "refs/heads"]);
@@ -610,6 +699,48 @@ async function onBranch(parentAbsolute: string, relative: string, absolute: stri
   if ((await runGit(absolute, ["symbolic-ref", "-q", "HEAD"])).code === 0) return "";
   const outcome = await attachToBranch(parentAbsolute, relative, absolute).catch(() => "");
   return outcome.startsWith("ok:") ? `${outcome.slice(3)} · ` : null;
+}
+
+/** For a commit about to be made inside a submodule: put a detached checkout
+ *  on the branch whose tip it sits on, so the commit lands on a branch.
+ *  Returns the branch it is on afterwards, or null when it stays detached. */
+export async function branchForCommit(parentAbsolute: string, relative: string, absolute: string): Promise<{ branch: string | null; attached: boolean }> {
+  const current = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  if (current.code === 0) return { branch: current.stdout.trim(), attached: false };
+  const outcome = await attachToBranch(parentAbsolute, relative, absolute).catch(() => "");
+  if (!outcome.startsWith("ok:")) return { branch: null, attached: false };
+  const now = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);
+  return { branch: now.code === 0 ? now.stdout.trim() : null, attached: now.code === 0 };
+}
+
+/** `git submodule update` checks out another commit. A submodule on a
+ *  detached HEAD whose commits no branch, tag or remote holds would lose
+ *  them (they would survive only in the reflog), so those get a branch
+ *  first. `always`: also when the checkout is where its parent records it
+ *  (a pull or `--remote` can still move it). Returns what was kept. */
+export async function keepDetachedWork(inputPath: string, scope: string[] = [], always = false): Promise<string[]> {
+  const root = await repositoryRoot(inputPath);
+  const inScope = (file: string) => !scope.length || scope.some((target) => !target || target === "." || file === target || file.startsWith(`${target}/`));
+  const links = (await walkGitlinks(root)).filter((link) => link.head && (always || link.head !== link.recorded) && inScope(link.path));
+  const kept: string[] = [];
+  await pool(links, 6, async (link) => {
+    const absolute = path.join(root, link.path);
+    if ((await runGit(absolute, ["symbolic-ref", "-q", "HEAD"])).code === 0) return; // its branch keeps the commits
+    const held = await runGit(absolute, ["for-each-ref", "--count=1", "--contains", "HEAD", "--format=%(refname)"]);
+    if (held.code !== 0 || held.stdout.trim()) return;
+    const name = `chrono/kept-${link.head!.slice(0, 8)}`;
+    if ((await runGit(absolute, ["branch", name, "HEAD"])).code === 0) kept.push(`${link.path}: commits that were on no branch are kept on ${name}`);
+  });
+  return kept.sort();
+}
+
+/** Runs something that updates submodule checkouts: detached work is kept on
+ *  a branch first, and afterwards checkouts sitting on a branch tip go back
+ *  on that branch. Both are reported in the output. */
+export async function aroundSubmoduleUpdate<T extends { stdout: string }>(inputPath: string, scope: string[], always: boolean, run: () => Promise<T>): Promise<T> {
+  const kept = await keepDetachedWork(inputPath, scope, always).catch(() => [] as string[]);
+  const result = await withAttachedSubmodules(inputPath, await run(), scope);
+  return kept.length ? { ...result, stdout: `${kept.join("\n")}\n${result.stdout}` } : result;
 }
 
 /** After `git submodule update` (which always detaches): every checked-out
@@ -653,6 +784,9 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
   // Pushing goes the other way, nested ones first, so a parent never
   // publishes a pointer to a commit its submodule's remote does not have yet.
   const depths = [...new Set(picked.map((link) => link.depth))].sort((a, b) => (action === "push" ? b - a : a - b));
+  const kept = action === "update" || action === "update_remote"
+    ? await keepDetachedWork(root, picked.map((link) => link.path), action === "update_remote").catch(() => [] as string[])
+    : [];
   for (const depth of depths) {
     await pool(picked.filter((link) => link.depth === depth), 6, async (link) => {
       const absolute = path.join(root, link.path);
@@ -673,11 +807,7 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
             const args = ["submodule", "update", "--init", "--recursive", ...(action === "update_remote" ? ["--remote"] : []), "--", relative];
             await checkedStdout(parentAbsolute, args);
             const now = await checkedOutHead(absolute);
-            const attached = await attachDetachedSubmodules(root, [link.path]).catch(() => []);
-            const own = attached.find((line) => line.startsWith(`${link.path}: `));
-            const branch = own ? own.slice(link.path.length + 2) : null;
-            const nested = attached.length - (own ? 1 : 0);
-            return done("ok", `${now ? `at ${now.slice(0, 8)}` : "updated"}${branch ? ` · ${branch}` : ""}${nested ? ` · ${nested} nested back on branches` : ""}`);
+            return done("ok", now ? `at ${now.slice(0, 8)}` : "updated");
           }
           case "pull": {
             const attachNote = await onBranch(parentAbsolute, relative, absolute);
@@ -700,7 +830,16 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
               const ahead = Number((await runGit(absolute, ["rev-list", "--count", "@{upstream}..HEAD"])).stdout.trim()) || 0;
               if (!ahead) return done("skipped", `${attachNote}nothing to push on ${name}`);
               // Nested submodules were pushed first (deepest first); only check them.
-              const output = await runGit(absolute, ["push", "--recurse-submodules=check"]);
+              // The refspec is explicit: a branch whose upstream has another name
+              // (work → origin/main) is refused by git's default push.default=simple.
+              const [toRemote, toRef] = await Promise.all([
+                runGit(absolute, ["config", "--get", `branch.${name}.remote`]),
+                runGit(absolute, ["config", "--get", `branch.${name}.merge`]),
+              ]);
+              const explicit = toRemote.stdout.trim() && toRemote.stdout.trim() !== "." && toRef.stdout.trim().startsWith("refs/heads/")
+                ? [toRemote.stdout.trim(), `refs/heads/${name}:${toRef.stdout.trim()}`]
+                : [];
+              const output = await runGit(absolute, ["push", "--recurse-submodules=check", ...explicit]);
               return output.code === 0 ? done("ok", `${attachNote}pushed ${ahead} commit${ahead === 1 ? "" : "s"} to ${upstream.stdout.trim()}`) : done("failed", pushError(output.stderr));
             }
             const remotes = (await runGit(absolute, ["remote"])).stdout.split("\n").map((line) => line.trim()).filter(Boolean);
@@ -724,6 +863,19 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
         return done("failed", firstLine(String((error as Error).message ?? error)));
       }
     });
+  }
+  if (action === "update" || action === "update_remote") {
+    // `submodule update` leaves checkouts detached: put those sitting on a
+    // branch tip back on it. Once for the whole batch (it walks the tree).
+    const attached = await attachDetachedSubmodules(root, picked.map((link) => link.path)).catch(() => []);
+    for (const link of picked) {
+      const result = results.get(link.path);
+      if (!result || result.status !== "ok") continue;
+      const own = attached.find((line) => line.startsWith(`${link.path}: `));
+      const nested = attached.filter((line) => line.startsWith(`${link.path}/`)).length;
+      const saved = kept.find((line) => line.startsWith(`${link.path}: `));
+      result.message += `${own ? ` · ${own.slice(link.path.length + 2)}` : ""}${nested ? ` · ${nested} nested back on branches` : ""}${saved ? ` · ${saved.slice(link.path.length + 2)}` : ""}`;
+    }
   }
   return picked.map((link) => results.get(link.path)!);
 }
@@ -834,17 +986,24 @@ export interface SubmodulePushIssue {
 const countOf = async (dir: string, args: string[]) => Number((await runGit(dir, ["rev-list", "--count", ...args])).stdout.trim()) || 0;
 const onNoRemote = async (dir: string, sha: string | null) => Boolean(sha) && (await runGit(dir, ["cat-file", "-e", `${sha}^{commit}`])).code === 0 && (await countOf(dir, [sha!, "--not", "--remotes"])) > 0;
 
-async function upstreamOf(dir: string, branch: string): Promise<{ remote: string; ref: string } | null> {
-  const upstream = await runGit(dir, ["rev-parse", "--abbrev-ref", `${branch}@{upstream}`]);
-  if (upstream.code === 0 && upstream.stdout.trim()) {
-    const ref = upstream.stdout.trim();
-    return { remote: ref.slice(0, ref.indexOf("/")), ref };
+/** The remote branch a local branch pushes to: its configured upstream, else
+ *  the branch of the same name on `origin` (or the first remote). `target`
+ *  is the branch's name on the remote, which may differ from the local one. */
+async function upstreamOf(dir: string, branch: string): Promise<{ remote: string; ref: string; target: string } | null> {
+  const [remoteName, merge, upstream] = await Promise.all([
+    runGit(dir, ["config", "--get", `branch.${branch}.remote`]),
+    runGit(dir, ["config", "--get", `branch.${branch}.merge`]),
+    runGit(dir, ["rev-parse", "--abbrev-ref", `${branch}@{upstream}`]),
+  ]);
+  const configured = remoteName.stdout.trim();
+  if (configured && configured !== "." && merge.stdout.trim().startsWith("refs/heads/") && upstream.code === 0 && upstream.stdout.trim()) {
+    return { remote: configured, ref: upstream.stdout.trim(), target: merge.stdout.trim().slice("refs/heads/".length) };
   }
   const remotes = (await runGit(dir, ["remote"])).stdout.split("\n").map((line) => line.trim()).filter(Boolean);
   const remote = remotes.includes("origin") ? "origin" : remotes[0];
   if (!remote) return null;
   const ref = `${remote}/${branch}`;
-  return (await runGit(dir, ["rev-parse", "-q", "--verify", `refs/remotes/${ref}`])).code === 0 ? { remote, ref } : null;
+  return (await runGit(dir, ["rev-parse", "-q", "--verify", `refs/remotes/${ref}`])).code === 0 ? { remote, ref, target: branch } : null;
 }
 
 export async function submodulePushCheck(inputPath: string, options: { fetch?: boolean } = {}): Promise<{ issues: SubmodulePushIssue[] }> {
@@ -940,8 +1099,8 @@ export async function submodulePushFix(inputPath: string, target: string, fix: S
       break;
     case "force":
       needBranch();
-      await run(["push", "--recurse-submodules=check", `--force-with-lease=refs/heads/${branch}:${(await runGit(absolute, ["rev-parse", upstream!.ref])).stdout.trim()}`, upstream!.remote, `refs/heads/${branch}:refs/heads/${branch}`]);
-      return `${target}: force-pushed ${branch} to ${upstream!.remote}`;
+      await run(["push", "--recurse-submodules=check", `--force-with-lease=refs/heads/${upstream!.target}:${(await runGit(absolute, ["rev-parse", upstream!.ref])).stdout.trim()}`, upstream!.remote, `refs/heads/${branch}:refs/heads/${upstream!.target}`]);
+      return `${target}: force-pushed ${branch} to ${upstream!.ref}`;
     case "branch": {
       const name = (options.branch ?? "").trim();
       if (!name || (await runGit(absolute, ["check-ref-format", "--branch", name])).code !== 0) throw new AppError("invalid", "enter a valid branch name");
@@ -977,4 +1136,70 @@ function pushErrorLine(stderr: string): string {
   const conflict = lines.find((line) => /^CONFLICT/.test(line));
   if (conflict) return `${conflict} — stopped and undone; resolve it in the submodule yourself, or choose another fix`;
   return lines.find((line) => /\[rejected\]|^(fatal|error):/.test(line)) ?? lines.filter((line) => !/^hint:/.test(line)).pop() ?? "failed";
+}
+
+// ---------------------------------------------------------------------------
+// Adding a submodule: `git submodule add`, then its own nested submodules.
+// The new gitlink and .gitmodules are staged for the user to commit.
+// ---------------------------------------------------------------------------
+
+export interface AddSubmoduleOptions {
+  url: string;
+  /** Folder inside the repository; derived from the URL when empty. */
+  path?: string | null;
+  /** Branch to check out and record in .gitmodules (the remote's default when empty). */
+  branch?: string | null;
+  streamId?: string | null;
+}
+
+export async function addSubmodule(inputPath: string, options: AddSubmoduleOptions): Promise<string> {
+  const root = await repositoryRoot(inputPath);
+  const url = options.url.trim();
+  if (!url || url.startsWith("-") || /[\0\r\n]/.test(url)) throw new AppError("invalid", "Enter the URL (or local path) of the repository to add as a submodule");
+  const derived = url.replace(/[\\/]+$/, "").replace(/\.git$/i, "").split(/[\\/:]/).filter(Boolean).pop() ?? "";
+  const target = (options.path ?? "").trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "") || derived;
+  if (!target || target.startsWith("-") || path.isAbsolute(target) || /^[A-Za-z]:/.test(target) || target.split("/").some((part) => part === ".." || part === ".git" || !part) || /[\0\r\n]/.test(target)) {
+    throw new AppError("invalid", "The submodule's folder must be a path inside this repository (for example libs/name)");
+  }
+  const branch = (options.branch ?? "").trim();
+  if (branch && (await runGit(root, ["check-ref-format", "--branch", branch])).code !== 0) throw new AppError("invalid", `${branch} is not a valid branch name`);
+  const enclosing = (await walkGitlinks(root)).find((link) => target === link.path || target.startsWith(`${link.path}/`));
+  if (enclosing) {
+    throw new AppError("invalid", enclosing.path === target
+      ? `${target} is already a submodule of this repository`
+      : `${target} lies inside the submodule ${enclosing.path}: open that submodule and add it there`);
+  }
+  // git refuses the file transport for submodules by default; a local folder
+  // the user picked here is not the untrusted-clone case that guards against.
+  const local = /^file:\/\//i.test(url) || path.isAbsolute(url) || /^\.{1,2}[\\/]/.test(url) || /^[A-Za-z]:[\\/]/.test(url);
+  const allow = local ? ["-c", "protocol.file.allow=always"] : [];
+  const steps = [
+    [...allow, "submodule", "add", ...(options.streamId ? ["--progress"] : []), ...(branch ? ["-b", branch] : []), "--", url, target],
+    // The new submodule's own submodules, all the way down.
+    [...allow, "submodule", "update", "--init", "--recursive", ...(options.streamId ? ["--progress"] : []), "--", target],
+  ];
+  const fail = (stderr: string): never => {
+    const text = gitErrorText(stderr) || "git submodule add failed";
+    const hint = /already exists in the index/i.test(text) ? " — that folder is already tracked by this repository; choose another folder"
+      : /found locally with remote/i.test(text) ? ` — a submodule was at ${target} before and its data is still under .git/modules; choose another folder, or delete that leftover data first`
+      : /already exists and is not a valid git repo|already exists and is not an empty/i.test(text) ? " — that folder already has files in it; choose an empty or new folder"
+      : /transport 'file' not allowed/i.test(text) ? " — a nested submodule points at a local folder, which git blocks by default (protocol.file.allow)"
+      : "";
+    throw new AppError("command", `${text}${hint}`);
+  };
+  let exitCode = 1;
+  try {
+    for (const args of steps) {
+      const out = options.streamId ? await runGitStreaming(root, args, options.streamId) : await runGit(root, args);
+      if (out.code !== 0) { exitCode = out.code; fail(out.stderr); }
+    }
+    exitCode = 0;
+  } finally {
+    if (options.streamId) finishStream(options.streamId, exitCode);
+  }
+  await attachDetachedSubmodules(root, [target]).catch(() => []);
+  const absolute = path.join(root, target);
+  const [head, onBranch] = await Promise.all([runGit(absolute, ["rev-parse", "HEAD"]), runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"])]);
+  const nested = (await walkGitlinks(root)).filter((link) => link.path.startsWith(`${target}/`)).length;
+  return `Added submodule ${target}${head.code === 0 ? ` at ${head.stdout.trim().slice(0, 8)}` : ""}${onBranch.code === 0 ? ` on ${onBranch.stdout.trim()}` : ""}${nested ? `, with ${nested} nested submodule${nested === 1 ? "" : "s"}` : ""}. It is staged together with .gitmodules: commit to record it.`;
 }

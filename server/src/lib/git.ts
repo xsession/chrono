@@ -382,6 +382,69 @@ export async function hasHead(path: string): Promise<boolean> {
   return result !== null;
 }
 
+// --- Working-tree status, read once ------------------------------------------
+//
+// Scanning the working tree is the slowest thing Chrono asks git for (it also
+// checks every submodule), and opening a repository needed it four times in
+// four output formats. Every caller now reads this one form; requests that
+// arrive together share a single git process (see execGit's in-flight reads).
+
+export interface StatusEntry {
+  /** Two status letters as in `git status --short`: index, then working tree
+   *  (" " for unchanged, "??" for untracked). */
+  code: string;
+  path: string;
+  /** Original path of a rename or copy. */
+  from?: string;
+  /** Submodule state: commit changed, tracked changes inside, untracked files inside. */
+  submodule?: { commit: boolean; modified: boolean; untracked: boolean };
+}
+
+export interface WorktreeStatus {
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  entries: StatusEntry[];
+}
+
+export const STATUS_ARGS = ["status", "--porcelain=v2", "--branch", "-z"];
+
+export function parseStatusV2(output: string): WorktreeStatus {
+  const status: WorktreeStatus = { branch: null, upstream: null, ahead: 0, behind: 0, entries: [] };
+  const tokens = output.split("\0");
+  const submoduleOf = (field: string) => (field.startsWith("S") ? { commit: field[1] === "C", modified: field[2] === "M", untracked: field[3] === "U" } : undefined);
+  const letters = (xy: string) => xy.replace(/\./g, " ");
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token) continue;
+    if (token.startsWith("# branch.head ")) { const head = token.slice(14); status.branch = head === "(detached)" ? null : head; }
+    else if (token.startsWith("# branch.upstream ")) status.upstream = token.slice(18);
+    else if (token.startsWith("# branch.ab ")) { const match = /\+(\d+) -(\d+)/.exec(token); if (match) { status.ahead = Number(match[1]); status.behind = Number(match[2]); } }
+    else if (token.startsWith("1 ")) {
+      // 1 XY sub mH mI mW hH hI path
+      const fields = token.split(" ");
+      status.entries.push({ code: letters(fields[1]), path: fields.slice(8).join(" "), submodule: submoduleOf(fields[2]) });
+    } else if (token.startsWith("2 ")) {
+      // 2 XY sub mH mI mW hH hI Xscore path, then the original path
+      const fields = token.split(" ");
+      status.entries.push({ code: letters(fields[1]), path: fields.slice(9).join(" "), from: tokens[index + 1] ?? "", submodule: submoduleOf(fields[2]) });
+      index += 1;
+    } else if (token.startsWith("u ")) {
+      // u XY sub m1 m2 m3 mW h1 h2 h3 path
+      const fields = token.split(" ");
+      status.entries.push({ code: letters(fields[1]), path: fields.slice(10).join(" "), submodule: submoduleOf(fields[2]) });
+    } else if (token.startsWith("? ")) status.entries.push({ code: "??", path: token.slice(2) });
+  }
+  return status;
+}
+
+/** The working-tree status of `root` (null when git cannot report it). */
+export async function worktreeStatus(root: string): Promise<WorktreeStatus | null> {
+  const output = await runGit(root, STATUS_ARGS);
+  return output.code === 0 ? parseStatusV2(output.stdout) : null;
+}
+
 // Wrap a user-supplied path in a `:(literal)` pathspec so glob characters in
 // the path (e.g. `b[0].txt`) can't match sibling files (GitDesktop fix).
 // `git blame` takes a literal path, not a pathspec — never wrap for blame.

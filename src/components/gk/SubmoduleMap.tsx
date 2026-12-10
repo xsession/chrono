@@ -5,7 +5,8 @@ import type { SubmoduleAction, SubmoduleBulkAction, SubmoduleBulkResult, Submodu
 import { SubmoduleMindMap } from "./SubmoduleMindMap";
 import { Icon } from "../Icon";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
-import { askConfirm, askText } from "../DialogHost";
+import { askConfirm, askFields, askText } from "../DialogHost";
+import { withLiveOutput } from "../../liveOutput";
 import { pushToast } from "../../toastBus";
 import { plural } from "../../plural";
 import type { ForkStatus } from "../../types";
@@ -54,6 +55,31 @@ export function submoduleStatus(node: SubmoduleNode): { label: string; tone: "ok
   }
   if (dirty) return { label: `${dirty} changed`, tone: "dirty", title: `${node.changes} modified, ${node.untracked} untracked` };
   return { label: "clean", tone: "ok", title: "At the recorded commit, no local changes" };
+}
+
+/** Asks for a repository to add as a submodule and adds it (cloning shows
+ *  its progress in the live output). `folder` pre-fills where it goes, for
+ *  example the folder open in the explorer. Resolves to true when added. */
+export async function addSubmoduleFlow(repositoryPath: string, run: (label: string, action: () => Promise<unknown>) => Promise<void>, folder = ""): Promise<boolean> {
+  const values = await askFields("Add submodule", [
+    { name: "url", label: "Repository URL or local path", placeholder: "https://github.com/owner/name.git" },
+    { name: "target", label: "Folder in this repository (empty: the repository's name)", initial: folder ? `${folder.replace(/\/+$/, "")}/` : "", placeholder: "libs/name" },
+    { name: "branch", label: "Branch to follow (empty: the remote's default branch)", placeholder: "main" },
+  ], { message: "Clones the repository into that folder and records it as a submodule, nested submodules included. The result is staged for you to commit.", confirm: "Add submodule" });
+  const url = values?.url.trim() ?? "";
+  if (!values || !url) return false;
+  // "libs/" means: inside libs, under the repository's own name.
+  const name = url.replace(/[\\/]+$/, "").replace(/\.git$/i, "").split(/[\\/:]/).filter(Boolean).pop() ?? "";
+  const typed = values.target.trim();
+  const target = typed.endsWith("/") ? `${typed}${name}` : typed;
+  let added = false;
+  await run(`Add submodule ${target || name}`, async () => {
+    const message = await withLiveOutput(`Add submodule ${target || name}`, (streamId) => api.addSubmodule(repositoryPath, url, target, values.branch.trim(), streamId));
+    pushToast(message, "success", 8000);
+    added = true;
+    return message;
+  });
+  return added;
 }
 
 /** Asks before removing a submodule from its parent repository and says
@@ -276,6 +302,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
             <button type="button" className={mode === "list" ? "is-active" : ""} aria-pressed={mode === "list"} onClick={() => switchMode("list")}>List</button>
             <button type="button" className={mode === "mindmap" ? "is-active" : ""} aria-pressed={mode === "mindmap"} onClick={() => switchMode("mindmap")}>Mind map</button>
           </div>
+          <button type="button" className="ux-button compact" disabled={busy} onClick={() => void addSubmoduleFlow(repositoryPath, run).then((added) => { if (added) void load(); })} title="Clone a repository into this one as a submodule">Add submodule…</button>
           <button type="button" className="ux-button compact" disabled={!tree?.nodes.length} onClick={() => void showManifest()} title="Every submodule's URL, pinned and checked-out commit as JSON">Manifest</button>
           <button type="button" className="ux-button compact" disabled={busy || !tree?.nodes.length} onClick={() => void act("Update all submodules", "update", "")} title="git submodule update --init --recursive">Update all</button>
           <button type="button" className="ux-button compact" disabled={busy || !tree?.nodes.length} onClick={() => void act("Fetch all submodules", "fetch", "")}>Fetch all</button>
@@ -328,7 +355,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
       <div className="sm-body">
         {error ? <div className="ux-empty-state compact">{error}</div>
           : !tree ? <div className="ux-empty-state compact"><i className="ux-spinner" />Scanning submodules…</div>
-          : !tree.nodes.length ? <div className="ux-empty-state">This repository has no submodules.</div>
+          : !tree.nodes.length ? <div className="ux-empty-state">This repository has no submodules. <button type="button" className="gk-link-button" disabled={busy} onClick={() => void addSubmoduleFlow(repositoryPath, run).then((added) => { if (added) void load(); })}>Add one…</button></div>
           : mode === "mindmap" ? (
             <SubmoduleMindMap
               tree={tree}

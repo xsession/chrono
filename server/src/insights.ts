@@ -5,6 +5,7 @@
 
 import { AppError, invalidError } from "./lib/errors.ts";
 import {
+  worktreeStatus,
   checkedStdout,
   COMMIT_FORMAT,
   hasHead,
@@ -878,15 +879,15 @@ export async function worktreeSummaries(inputPath: string): Promise<WorktreeSumm
   const statuses = await Promise.all(
     parsed.map((worktree) =>
       worktree.worktreePath
-        ? checkedStdout(worktree.worktreePath, ["status", "--porcelain=v1"]).catch(() => "")
-        : Promise.resolve(""),
+        ? worktreeStatus(worktree.worktreePath).then((status) => status?.entries ?? []).catch(() => [])
+        : Promise.resolve([]),
     ),
   );
   return parsed
     .map((worktree, index) => {
       if (!worktree.worktreePath) return null;
-      const entries = statuses[index].split(/\r?\n/).filter((entry) => entry.length > 0);
-      const conflictCount = entries.filter((entry) => entry.length >= 2 && isConflictCode(entry.slice(0, 2))).length;
+      const entries = statuses[index];
+      const conflictCount = entries.filter((entry) => isConflictCode(entry.code)).length;
       return {
         path: worktree.worktreePath,
         head: worktree.head,

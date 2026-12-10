@@ -4,10 +4,12 @@
 // the frontend `types.ts` already defines.
 
 import { lfsAuto } from "./lfs.ts";
-import { attachDetachedSubmodules, withAttachedSubmodules } from "./submodules.ts";
+import { aroundSubmoduleUpdate, attachDetachedSubmodules } from "./submodules.ts";
 import path from "node:path";
 import { invalidError } from "./lib/errors.ts";
 import {
+  parseStatusV2,
+  STATUS_ARGS,
   checked,
   checkedStdout,
   COMMIT_FORMAT,
@@ -108,21 +110,9 @@ export async function repositorySummary(inputPath: string): Promise<RepositorySu
   const headResult = await runGit(root, ["rev-parse", "HEAD"]);
   const head = headResult.code === 0 ? headResult.stdout.trim() : null;
 
-  let ahead = 0;
-  let behind = 0;
-  let dirty = false;
-  const statusResult = await checkedStdout(root, ["status", "--porcelain=v2", "--branch"]);
-  for (const line of statusResult.split(/\r?\n/)) {
-    if (!line.length) continue;
-    if (line.startsWith("# branch.ab ")) {
-      for (const token of line.split(/\s+/).filter((value) => value.length > 0)) {
-        if (token.startsWith("+")) ahead = Number.parseInt(token.slice(1), 10) || 0;
-        else if (token.startsWith("-")) behind = Number.parseInt(token.slice(1), 10) || 0;
-      }
-    } else if (!line.startsWith("#")) {
-      dirty = true;
-    }
-  }
+  const status = parseStatusV2(await checkedStdout(root, STATUS_ARGS));
+  const { ahead, behind } = status;
+  const dirty = status.entries.length > 0;
 
   return {
     name: path.basename(root) || "repository",
@@ -231,16 +221,14 @@ export async function repositoryStatus(inputPath: string): Promise<FileChange[]>
 
 async function statusAt(root: string, depth: number): Promise<FileChange[]> {
   if (!(await hasHead(root))) return []; // unborn HEAD: nothing to compare against
-  const result = await checkedStdout(root, ["status", "--porcelain=v1", "-z"]);
-  const entries = result.split("\0").filter((entry) => entry.length > 0);
-  const changes: FileChange[] = [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    const index = (entry[0] ?? " ").trim() || " ";
-    const worktree = (entry[1] ?? " ").trim() || " ";
-    const renamedOrCopied = index === "R" || index === "C" || worktree === "R" || worktree === "C";
-    changes.push({
-      path: entry.slice(3),
+  // The same status call as the summary and the worktree list, so one git
+  // process serves all of them when a repository opens.
+  const status = parseStatusV2(await checkedStdout(root, STATUS_ARGS));
+  const changes: FileChange[] = status.entries.map((entry) => {
+    const index = entry.code[0] ?? " ";
+    const worktree = entry.code[1] ?? " ";
+    return {
+      path: entry.path,
       indexStatus: index,
       worktreeStatus: worktree,
       conflicted:
@@ -248,9 +236,8 @@ async function statusAt(root: string, depth: number): Promise<FileChange[]> {
         worktree === "U" ||
         (index === "A" && worktree === "A") ||
         (index === "D" && worktree === "D"),
-    });
-    if (renamedOrCopied) i += 1; // skip the paired "original path" entry
-  }
+    };
+  });
   if (depth > 0) await describeSubmodules(root, changes, depth);
   return changes;
 }
@@ -415,12 +402,11 @@ export async function resetTo(inputPath: string, revision: string, mode: "soft" 
 }
 
 export async function runWorkflow(inputPath: string, request: WorkflowRequest): Promise<CommandResult> {
-  const result = await checked(inputPath, workflowArgs(request));
-  // `submodule update` leaves submodules detached; put the ones sitting on a
-  // branch tip back on that branch.
-  if (request.operation === "submodule_update") return withAttachedSubmodules(inputPath, result);
-  if (request.operation === "submodule_init_path" || request.operation === "submodule_update_path") return withAttachedSubmodules(inputPath, result, [request.args[0] ?? ""]);
-  return result;
+  // `submodule update` leaves submodules detached: detached work is kept on a
+  // branch first, and checkouts on a branch tip go back on that branch after.
+  if (request.operation === "submodule_update") return aroundSubmoduleUpdate(inputPath, [], false, () => checked(inputPath, workflowArgs(request)));
+  if (request.operation === "submodule_init_path" || request.operation === "submodule_update_path") return aroundSubmoduleUpdate(inputPath, [request.args[0] ?? ""], false, () => checked(inputPath, workflowArgs(request)));
+  return checked(inputPath, workflowArgs(request));
 }
 
 function requireArgs(request: WorkflowRequest, count: number): string[] {

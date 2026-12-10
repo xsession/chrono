@@ -448,7 +448,7 @@ const routes: Record<string, Handler> = {
   redo_action: (body) => gk.redo(bodyPath(body)),
   last_commit_message: (body) => gk.lastCommitMessage(bodyPath(body)),
   discard_paths: (body) =>
-    gk.discard(bodyPath(body), body.all === true ? null : strArray(body.files, "files")),
+    gk.discard(bodyPath(body), body.all === true ? null : strArray(body.files, "files"), { submodules: body.submodules === true }),
   branch_action: (body) =>
     gk.journaled(bodyPath(body), branchActionLabel(body), "keep", () =>
       gk.branchAction(bodyPath(body), {
@@ -497,6 +497,7 @@ const routes: Record<string, Handler> = {
   },
   submodule_removal_check: (body) => submodules.submoduleRemovalCheck(bodyPath(body), str(body.target, "target")),
   submodule_remove: (body) => submodules.removeSubmodule(bodyPath(body), str(body.target, "target"), body.force === true),
+  submodule_add: (body) => submodules.addSubmodule(bodyPath(body), { url: str(body.url, "url"), path: optStr(body.target), branch: optStr(body.branch), streamId: validStreamId(body.streamId) }),
   submodule_push_check: (body) => submodules.submodulePushCheck(bodyPath(body), { fetch: body.fetch !== false }),
   submodule_push_fix: (body) => submodules.submodulePushFix(bodyPath(body), str(body.target, "target"), str(body.fix, "fix") as submodules.SubmodulePushFix, { branch: typeof body.branch === "string" ? body.branch : undefined }),
   submodule_bulk: (body) => submodules.submoduleBulk(bodyPath(body), str(body.action, "action") as submodules.SubmoduleBulkAction, strArray(body.targets, "targets")),

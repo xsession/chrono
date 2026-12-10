@@ -67,8 +67,11 @@ async function subjectFor(inputPath: string, commit: string | null): Promise<str
 }
 
 async function conflictCount(inputPath: string): Promise<number> {
-  const result = await checkedStdout(inputPath, ["diff", "--name-only", "--diff-filter=U", "-z"]);
-  return result.split("\0").filter((entry) => entry.length > 0).length;
+  // Unmerged entries live in the index: no need to scan the working tree
+  // (and every submodule) just to count them.
+  const result = await checkedStdout(inputPath, ["ls-files", "--unmerged", "-z"]);
+  const paths = new Set(result.split("\0").filter((entry) => entry.length > 0).map((entry) => entry.slice(entry.indexOf("\t") + 1)));
+  return paths.size;
 }
 
 export async function repositoryOperationState(inputPath: string): Promise<RepositoryOperationState> {

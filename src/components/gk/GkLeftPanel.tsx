@@ -3,7 +3,7 @@ import { compareBy, SORT_LABEL, time, useRefSorts, type SortMode, type SortSecti
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { api } from "../../api";
 import type { BranchRef, FlowType, GitflowConfig, RefGroups, RemoteRecord, StashFile, SubmoduleTree, TagRecord } from "../../types";
-import { askRemoveSubmodule, submoduleStatus } from "./SubmoduleMap";
+import { addSubmoduleFlow, askRemoveSubmodule, submoduleStatus } from "./SubmoduleMap";
 import { CleanupDialog, PullRequestDialog } from "./HostingDialogs";
 import type { SettingsTab } from "../settings/RepoSettings";
 import { Icon, type IconName } from "../Icon";
@@ -573,8 +573,9 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
               </div>
             );
           }), {
-            onAdd: onOpenSubmoduleMap,
-            addTitle: "Open submodule map",
+            onAdd: () => void addSubmoduleFlow(repositoryPath, run),
+            addTitle: "Add submodule…",
+            always: true,
             onContext: (event) => {
               const all = subNodes.map((node) => node.path);
               const bulk = (action: "pull" | "push", label: string) => run(label, async () => {
@@ -585,6 +586,8 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
                 return `${label}: ${ok} done, ${results.length - ok} skipped`;
               });
               menu.open(event, [
+                { id: "add", label: "Add submodule…", icon: "plus", disabled: busy, onSelect: () => void addSubmoduleFlow(repositoryPath, run) },
+                { kind: "separator", id: "s0" },
                 { id: "update-all", label: "Initialize & update all (recursive)", icon: "submodule", disabled: busy || !all.length, onSelect: () => run("Initialize & update submodules", () => api.updateAllSubmodules(repositoryPath, false)) },
                 { id: "remote-all", label: "Update all to remote branch tips", disabled: busy || !all.length, onSelect: () => run("Update submodules to remote tips", () => api.updateAllSubmodules(repositoryPath, true)) },
                 { kind: "separator", id: "s" },

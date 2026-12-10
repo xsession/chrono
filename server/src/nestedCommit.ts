@@ -12,6 +12,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { invalidError } from "./lib/errors.ts";
 import { hasHead, runGit } from "./lib/git.ts";
+import { branchForCommit } from "./submodules.ts";
 
 export interface NestedCommit {
   /** Submodule path relative to the repository the commit started in. */
@@ -57,9 +58,25 @@ export async function submodulesOf(dir: string): Promise<string[]> {
     const tab = entry.indexOf("\t");
     if (tab < 0) continue;
     const relative = entry.slice(tab + 1);
-    if (existsSync(path.join(dir, relative, ".git"))) paths.push(relative);
+    // A conflicted gitlink is listed once per stage.
+    if (!paths.includes(relative) && existsSync(path.join(dir, relative, ".git"))) paths.push(relative);
   }
   return paths;
+}
+
+/** A merge, rebase, cherry-pick or revert that is under way in `dir`. */
+async function operationInProgress(dir: string): Promise<string | null> {
+  const gitDir = (await runGit(dir, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
+  if (!gitDir) return null;
+  if (existsSync(path.join(gitDir, "rebase-merge")) || existsSync(path.join(gitDir, "rebase-apply"))) return "rebase";
+  if (existsSync(path.join(gitDir, "MERGE_HEAD"))) return "merge";
+  if (existsSync(path.join(gitDir, "CHERRY_PICK_HEAD"))) return "cherry-pick";
+  if (existsSync(path.join(gitDir, "REVERT_HEAD"))) return "revert";
+  return null;
+}
+
+async function hasConflicts(dir: string): Promise<boolean> {
+  return (await runGit(dir, ["ls-files", "--unmerged"])).stdout.trim().length > 0;
 }
 
 async function hasAnyChange(dir: string): Promise<boolean> {
@@ -73,11 +90,13 @@ async function hasStaged(dir: string): Promise<boolean> {
 }
 
 /** Stage everything inside `dir`, nested submodules first. */
-async function stageInside(dir: string, depth: number): Promise<void> {
+async function stageInside(dir: string, depth: number, label: string): Promise<void> {
+  // `git add -A` would mark unresolved conflicts as resolved, markers and all.
+  if (await hasConflicts(dir)) throw invalidError(`${label} has unresolved conflicts: resolve them inside the submodule first (staging it from here would mark them resolved)`);
   if (depth < MAX_DEPTH) {
     for (const sub of await submodulesOf(dir)) {
       const absolute = path.join(dir, sub);
-      if (await hasAnyChange(absolute)) await stageInside(absolute, depth + 1);
+      if (await hasAnyChange(absolute)) await stageInside(absolute, depth + 1, `${label}/${sub}`);
     }
   }
   const added = await runGit(dir, ["add", "-A"]);
@@ -89,6 +108,9 @@ async function unstageInside(dir: string, depth: number): Promise<void> {
   if (depth < MAX_DEPTH) {
     for (const sub of await submodulesOf(dir)) await unstageInside(path.join(dir, sub), depth + 1);
   }
+  // `git reset` would also end a merge, cherry-pick or revert under way in the
+  // submodule (it removes MERGE_HEAD and friends): leave such an index alone.
+  if (await operationInProgress(dir)) return;
   if (await hasHead(dir)) await runGit(dir, ["reset", "-q"]);
   else await runGit(dir, ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "."]);
 }
@@ -99,7 +121,7 @@ export async function stagePathsNested(root: string, files: string[]): Promise<v
   const subs = new Set(await submodulesOf(root));
   for (const file of files) {
     const clean = file.replace(/[\\/]+$/, "");
-    if (subs.has(clean) && await hasAnyChange(path.join(root, clean))) await stageInside(path.join(root, clean), 1);
+    if (subs.has(clean) && await hasAnyChange(path.join(root, clean))) await stageInside(path.join(root, clean), 1, clean);
   }
   const added = await runGit(root, ["add", "--", ...files]);
   if (added.code !== 0) throw invalidError(added.stderr.trim() || "git add failed");
@@ -129,19 +151,6 @@ export async function hasStagedSubmodules(root: string, depth = 0): Promise<bool
   return false;
 }
 
-/** A detached submodule whose HEAD is the tip of exactly one local branch is
- *  put back on that branch first, so the new commit does not end up on no
- *  branch at all (submodule update leaves checkouts detached). */
-async function attachIfPossible(dir: string): Promise<string | null> {
-  const symbolic = await runGit(dir, ["symbolic-ref", "-q", "HEAD"]);
-  if (symbolic.code === 0) return null; // already on a branch
-  const tips = await runGit(dir, ["for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)", "refs/heads"]);
-  const branches = tips.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
-  if (branches.length !== 1) return null;
-  const switched = await runGit(dir, ["switch", "-q", branches[0]]);
-  return switched.code === 0 ? branches[0] : null;
-}
-
 /**
  * Commit every submodule below `root` that has staged changes, deepest first,
  * and stage each one's new commit id in its parent. The caller then commits
@@ -151,23 +160,29 @@ async function attachIfPossible(dir: string): Promise<string | null> {
 export async function commitSubmodules(root: string, options: NestedCommitOptions): Promise<NestedCommit[]> {
   if (!options.message.trim()) throw invalidError("commit message is empty");
   const done: NestedCommit[] = [];
-  const visit = async (dir: string, prefix: string, depth: number): Promise<boolean> => {
+  const visit = async (dir: string, prefix: string, depth: number, parent: { dir: string; relative: string } | null): Promise<boolean> => {
     if (depth < MAX_DEPTH) {
       for (const sub of await submodulesOf(dir)) {
         // A submodule that got a new commit is staged in its parent, which
         // then has a change to commit too.
-        if (await visit(path.join(dir, sub), `${prefix}${sub}/`, depth + 1)) {
+        if (await visit(path.join(dir, sub), `${prefix}${sub}/`, depth + 1, { dir, relative: sub })) {
           const add = await runGit(dir, ["add", "--", sub]);
           if (add.code !== 0) throw new NestedCommitError(prefix.replace(/\/$/, "") || ".", add.stderr, add.code, done);
         }
       }
     }
     // The repository the commit started in is committed by the caller.
-    if (depth === 0) return false;
-    return (await hasStaged(dir)) ? commitHere(dir, prefix) : false;
+    if (depth === 0 || !parent) return false;
+    return (await hasStaged(dir)) ? commitHere(dir, prefix, parent) : false;
   };
-  const commitHere = async (dir: string, prefix: string): Promise<boolean> => {
-    const attachedTo = await attachIfPossible(dir);
+  const commitHere = async (dir: string, prefix: string, parent: { dir: string; relative: string }): Promise<boolean> => {
+    // A commit made now would conclude that operation with this message.
+    const busy = await operationInProgress(dir);
+    if (busy) throw new NestedCommitError(prefix.replace(/\/$/, ""), `A ${busy} is under way in this submodule. Finish or abort it there first: committing from the parent repository would conclude it with the parent's commit message.`, 1, done);
+    // On a detached HEAD the commit would be on no branch: use the branch
+    // whose tip this checkout sits on (the tracked one first).
+    const placed = await branchForCommit(parent.dir, parent.relative, dir);
+    const attachedTo = placed.attached ? placed.branch : null;
     const args = ["commit", "-m", options.message];
     if (options.signoff) args.push("--signoff");
     if (options.noVerify) args.push("--no-verify");
@@ -179,6 +194,6 @@ export async function commitSubmodules(root: string, options: NestedCommitOption
     done.push({ path: where, commit: sha, detached, attachedTo });
     return true;
   };
-  await visit(root, "", 0);
+  await visit(root, "", 0, null);
   return done;
 }

@@ -26,7 +26,7 @@ import {
 } from "./lib/git.ts";
 import { parseUnifiedHunks, type CommitDiffHunk } from "./insights.ts";
 import { diffRevisions, type RevisionDiff } from "./repo.ts";
-import { withAttachedSubmodules } from "./submodules.ts";
+import { aroundSubmoduleUpdate } from "./submodules.ts";
 
 export type OverlayStatus =
   | "normal"
@@ -746,7 +746,7 @@ export async function runAction(inputPath: string, request: ExplorerActionReques
       return done(merge(results), "Updated .gitattributes for LFS");
     }
     case "submodule_update":
-      return done(await withAttachedSubmodules(root, await checked(root, ["submodule", "update", "--init", "--recursive", "--", ...files]), files), "Submodules updated");
+      return done(await aroundSubmoduleUpdate(root, files, false, () => checked(root, ["submodule", "update", "--init", "--recursive", "--", ...files])), "Submodules updated");
     case "commit": {
       const message = (request.message ?? "").trim();
       if (!message && !request.amend) throw invalidError("commit message is empty");

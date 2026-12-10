@@ -79,6 +79,15 @@ async function count(dir: string, range: string): Promise<number | null> {
   return result.code === 0 ? Number(result.stdout.trim()) : null;
 }
 
+/** The git directory of a checkout without starting git: `.git` is the
+ *  directory itself, or (submodules, worktrees) a file that points at it. */
+async function gitDirOf(dir: string): Promise<string> {
+  const dotGit = path.join(dir, ".git");
+  if ((await fs.stat(dotGit)).isDirectory()) return dotGit;
+  const pointer = /^gitdir:\s*(.+)$/m.exec(await fs.readFile(dotGit, "utf8"))?.[1]?.trim() ?? "";
+  return path.resolve(dir, pointer);
+}
+
 const refExists = async (dir: string, ref: string) => (await runGit(dir, ["rev-parse", "--verify", "--quiet", ref])).code === 0;
 
 async function upstreamDefault(dir: string, remote: string): Promise<string | null> {
@@ -104,25 +113,33 @@ function compareUrl(origin: ForkRemote | null, upstream: ForkRemote | null, base
 export async function forkStatusOf(dir: string, relative = "", depth = 0): Promise<ForkStatus> {
   const remotes = await remotesOf(dir);
   const { origin, upstream } = pickRemotes(remotes);
-  const current = (await runGit(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"])).stdout.trim() || null;
+  // One ref query: the checked-out branch and the upstream's default branch.
+  const refs = await runGit(dir, ["for-each-ref", "--format=%(HEAD)%00%(refname)%00%(symref)", "refs/heads", ...(upstream ? [`refs/remotes/${upstream.name}/HEAD`] : [])]);
+  const refLines = refs.stdout.split("\n").map((line) => line.split("\0"));
+  const current = refLines.find((fields) => fields[0] === "*")?.[1]?.replace(/^refs\/heads\//, "") || null;
   const status: ForkStatus = {
     path: relative, absolute: dir, name: path.basename(dir), kind: upstream ? "fork" : origin ? "plain" : "local",
     origin, upstream, defaultBranch: null, currentBranch: current, behind: null, ahead: null, originBehind: null, branchBehind: null,
     fetchedAt: null, compareUrl: null, depth,
   };
   if (!upstream) return status;
-  const base = await upstreamDefault(dir, upstream.name);
+  const remoteHead = refLines.find((fields) => fields[1] === `refs/remotes/${upstream.name}/HEAD`)?.[2] ?? "";
+  const base = remoteHead ? remoteHead.replace(`refs/remotes/${upstream.name}/`, "") : await upstreamDefault(dir, upstream.name);
   status.defaultBranch = base;
-  const gitDir = (await runGit(dir, ["rev-parse", "--absolute-git-dir"])).stdout.trim();
-  try { status.fetchedAt = (await fs.stat(path.join(gitDir, "FETCH_HEAD"))).mtime.toISOString(); } catch { status.fetchedAt = null; }
+  try { status.fetchedAt = (await fs.stat(path.join(await gitDirOf(dir), "FETCH_HEAD"))).mtime.toISOString(); } catch { status.fetchedAt = null; }
   if (!base) return status;
   const upstreamRef = `refs/remotes/${upstream.name}/${base}`;
-  if (await refExists(dir, `refs/heads/${base}`)) {
-    status.behind = await count(dir, `refs/heads/${base}..${upstreamRef}`);
-    status.ahead = await count(dir, `${upstreamRef}..refs/heads/${base}`);
-  }
-  if (origin && await refExists(dir, `refs/remotes/${origin.name}/${base}`)) status.originBehind = await count(dir, `refs/remotes/${origin.name}/${base}..${upstreamRef}`);
-  if (current && current !== base) status.branchBehind = await count(dir, `HEAD..${upstreamRef}`);
+  // Counts fail (null) when a ref is missing, so no separate existence checks;
+  // behind and ahead of the local default branch come from one rev-list.
+  const [both, originBehind, branchBehind] = await Promise.all([
+    runGit(dir, ["rev-list", "--left-right", "--count", `refs/heads/${base}...${upstreamRef}`]),
+    origin ? count(dir, `refs/remotes/${origin.name}/${base}..${upstreamRef}`) : Promise.resolve(null),
+    current && current !== base ? count(dir, `HEAD..${upstreamRef}`) : Promise.resolve(null),
+  ]);
+  const sides = /^(\d+)\s+(\d+)/.exec(both.stdout.trim());
+  if (both.code === 0 && sides) { status.ahead = Number(sides[1]); status.behind = Number(sides[2]); }
+  status.originBehind = originBehind;
+  status.branchBehind = branchBehind;
   status.compareUrl = compareUrl(origin, upstream, base, current);
   return status;
 }
@@ -130,13 +147,23 @@ export async function forkStatusOf(dir: string, relative = "", depth = 0): Promi
 /** The repository and every initialised submodule below it, depth first. */
 export async function forkTree(inputPath: string): Promise<ForkStatus[]> {
   const root = await repositoryRoot(inputPath);
-  const out: ForkStatus[] = [];
-  const visit = async (dir: string, relative: string, depth: number) => {
-    out.push(await forkStatusOf(dir, relative, depth));
-    if (depth >= MAX_DEPTH) return;
-    for (const sub of await submodulesOf(dir)) await visit(path.join(dir, sub), relative ? `${relative}/${sub}` : sub, depth + 1);
+  // Depth-first order, but read in parallel: one repository after another
+  // took over a second on a tree of 30 submodules.
+  type Entry = { dir: string; relative: string; depth: number };
+  const visit = async (dir: string, relative: string, depth: number): Promise<Entry[]> => {
+    const subs = depth >= MAX_DEPTH ? [] : await submodulesOf(dir);
+    const nested = await Promise.all(subs.map((sub) => visit(path.join(dir, sub), relative ? `${relative}/${sub}` : sub, depth + 1)));
+    return [{ dir, relative, depth }, ...nested.flat()];
   };
-  await visit(root, "", 0);
+  const entries = await visit(root, "", 0);
+  const out: ForkStatus[] = new Array(entries.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(8, entries.length) }, async () => {
+    while (next < entries.length) {
+      const index = next++;
+      out[index] = await forkStatusOf(entries[index].dir, entries[index].relative, entries[index].depth);
+    }
+  }));
   return out;
 }
 

@@ -21,7 +21,7 @@
 import { watch, type FSWatcher, promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { outsideRequest, repositoryRoot, runGit } from "./lib/git.ts";
+import { STATUS_ARGS, outsideRequest, repositoryRoot, runGit } from "./lib/git.ts";
 
 const SETTLE_MS = 80;            // coalesce bursts of events (an editor save, a checkout)
 const POLL_MS = 1000;            // fallback when events are unavailable
@@ -40,7 +40,7 @@ export interface RepositoryChange {
 const SKIP_DIRS = new Set([".git", "node_modules", ".hg", ".svn"]);
 // Inside the git directory: what changes the status, and what changes the graph.
 const GIT_INDEX = /^index$/;
-const GIT_STATE = /^(HEAD|packed-refs|MERGE_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|REBASE_HEAD|BISECT_LOG|refs(\/.*)?|rebase-merge(\/.*)?|rebase-apply(\/.*)?|sequencer(\/.*)?)$/;
+const GIT_STATE = /^(HEAD|config|packed-refs|MERGE_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|REBASE_HEAD|BISECT_LOG|refs(\/.*)?|rebase-merge(\/.*)?|rebase-apply(\/.*)?|sequencer(\/.*)?)$/;
 
 class RepositoryWatch {
   version = 0;
@@ -71,6 +71,11 @@ class RepositoryWatch {
     } catch {
       this.startPolling();
     }
+    // Tell the clients that are waiting which mode it became (no version
+    // change): only a repository watched by events can skip reloads.
+    const waiters = [...this.waiters];
+    this.waiters.clear();
+    for (const wake of waiters) wake();
   }
 
   // --- git directories ------------------------------------------------------
@@ -171,21 +176,27 @@ class RepositoryWatch {
     for (const watcher of this.watchers.values()) watcher.close();
     this.watchers.clear();
     this.mode = "poll";
+    // The same status call the views use (one git process when they coincide),
+    // paced by its own cost: a scan that takes 0.7 s (a superproject on a slow
+    // drive) must not run every second and keep the disk busy all the time.
     const tick = async () => {
       if (this.closed || this.polling) return;
       this.polling = true;
+      const started = Date.now();
       try {
-        const status = await outsideRequest(() => runGit(this.root, ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal"]));
+        const status = await outsideRequest(() => runGit(this.root, STATUS_ARGS));
         const head = status.stdout.match(/# branch\.oid (\S+)/)?.[1] ?? "";
         const next = `${head}:${createHash("sha1").update(status.stdout).digest("hex")}`;
         if (this.pollSignature && next !== this.pollSignature) this.changed(!this.pollSignature.startsWith(`${head}:`));
         this.pollSignature = next;
       } finally {
         this.polling = false;
+        if (!this.closed) {
+          this.poller = setTimeout(() => { void tick(); }, Math.min(15_000, Math.max(POLL_MS, (Date.now() - started) * 4)));
+          this.poller.unref?.();
+        }
       }
     };
-    this.poller = setInterval(() => { void tick(); }, POLL_MS);
-    this.poller.unref?.();
     void tick();
   }
 
@@ -232,7 +243,7 @@ class RepositoryWatch {
     this.closed = true;
     for (const watcher of this.watchers.values()) watcher.close();
     this.watchers.clear();
-    if (this.poller) clearInterval(this.poller);
+    if (this.poller) clearTimeout(this.poller);
     if (this.settle) clearTimeout(this.settle);
     for (const wake of [...this.waiters]) wake();
   }

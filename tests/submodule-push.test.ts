@@ -142,5 +142,20 @@ for (const recurseSubmodules of [false, true]) {
   git(sub, "pull", "-q", "--rebase", "origin", "main");
 }
 
+// Nothing new for the remote: Push says so without connecting, so a remote
+// you cannot write to (403 even for an empty push) is never contacted.
+{
+  const clone = path.join(temp, "readonly-clone");
+  execFileSync("git", ["clone", "-q", path.join(temp, "leaf.git"), clone], { env: process.env, stdio: "pipe" });
+  git(clone, "config", "remote.origin.pushurl", path.join(temp, "no-such-remote.git"));
+  for (const recurseSubmodules of [false, true]) {
+    const result = await push(clone, { recurseSubmodules });
+    eq(/Nothing to push: main has no commits that origin\/main lacks/.test(result.stdout), true, `an up-to-date branch is not pushed (${recurseSubmodules ? "with" : "without"} submodules)`);
+  }
+  fs.writeFileSync(path.join(clone, "n.txt"), "new"); git(clone, "add", "n.txt"); git(clone, "commit", "-qm", "new work");
+  const failure = await push(clone, {}).then(() => "", (error: Error) => error.message);
+  eq(failure.length > 0, true, "a branch with new commits is still pushed (and this unwritable remote refuses it)");
+}
+
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(`submodule push: ${checks} checks passed`);

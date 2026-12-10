@@ -158,7 +158,6 @@ export function saveApiConnection(connection: { url: string; token: string }): v
 // tab the user just switched to. The server kills the matching git processes.
 // Writes are never cancelled.
 const READ_ROUTES = new Set([
-  "repository_wait_change",
   "repository_summary", "repository_remotes", "repository_history", "repository_history_page", "history_query",
   "repository_status", "repository_branches", "repository_conflicts", "search_commits", "commit_details",
   "commit_file_diff", "list_tags", "reference_groups", "working_tree_diff", "unstaged_file_diff", "list_tree",
@@ -269,9 +268,163 @@ function rpcCall<T>(socket: WebSocket, command: string, body: Record<string, unk
   });
 }
 
-async function invoke<T>(command: string, payload: Record<string, unknown> = {}): Promise<T> {
+// ---------------------------------------------------------------------------
+// Freshness per repository. Every open tab is watched by the server; a stamp
+// per repository moves whenever something may have changed in it: the watcher
+// reported a change, a write was sent from here, or the user refreshed. While
+// the stamp stands still, the reads below are answered from memory, so going
+// back to a tab whose repository did not change asks the server nothing.
+// Only repositories the server watches by file events are trusted this way.
+// ---------------------------------------------------------------------------
+const REMEMBERED_ROUTES = new Set([
+  "repository_summary", "repository_remotes", "repository_history_page", "repository_status", "repository_branches",
+  "repository_operation_state", "undo_state", "reference_groups", "submodule_tree", "fork_tree", "superproject_chain",
+  "stack_parents", "gitflow_config", "worktree_summaries", "list_tags",
+  // The selected commit's panel and the hosting lookups, asked again on every switch.
+  "commit_details", "commit_signatures", "history_change_stats", "notes_get", "remote_host", "gh_issue_branches",
+]);
+// Routes outside READ_ROUTES that change nothing in a repository either.
+const OTHER_READS = new Set([
+  "repository_wait_change", "conflict_detail", "git_log", "draft_commit_message", "tag_remote_state", "lfs_status", "lfs_check", "lfs_locks",
+  "submodule_removal_check", "submodule_push_check", "submodule_manifest", "landscape_scan", "landscape_history",
+  "superproject_chain", "repository_trust", "list_folders", "explorer_list", "resolve_shell_paths", "explorer_properties",
+  "explorer_diff_files", "explorer_diff_previous", "explorer_file_sides", "signing_config", "perf_status", "hooks_list",
+  "stream_read", "autolinks_get", "commit_templates", "archived_branches", "stack_parents", "ai_settings", "ai_explain",
+  "profiles_list", "custom_commands", "remote_host", "pr_template", "ci_checks", "ci_runs", "ci_latest", "ci_jobs", "ci_log",
+  "ci_workflows", "gh_pulls", "gh_pull", "gh_issues", "gh_issue", "gh_forks", "gh_repo_options", "gh_issue_branches",
+  "gitflow_config", "repo_treemap", "list_pull_requests", "fork_detect_parent", "export_revision", "create_patch",
+  // Not about one repository:
+  "load_workspaces", "save_workspaces", "llm_status", "llm_engine_assets", "llm_server_log", "hosting_connections",
+  "hosting_connection_test", "gh_account", "gh_repos", "gh_ssh_keys", "gh_token_page", "update_check", "update_diff",
+  "ai_network_models", "ai_test",
+]);
+const stamps = new Map<string, number>();
+const vouched = new Set<string>();
+const remembered = new Map<string, Map<string, { stamp: number; value: unknown }>>();
+const asking = new Map<string, { stamp: number; promise: Promise<unknown> }>();
+/** Requests sent to the server per route, and answers given from memory. */
+export const requestCounts = { sent: {} as Record<string, number>, remembered: 0 };
+
+const inside = (inner: string, outer: string) => inner.startsWith(outer) && /^[\\/]/.test(inner.slice(outer.length));
+
+/** Something may have changed in `path`: forget what was read from it, and
+ *  from the repositories around or inside it (a superproject, a submodule). */
+export function touchRepository(path: string): void {
+  if (!path) return;
+  if (!stamps.has(path)) stamps.set(path, 0);
+  for (const [known, stamp] of stamps) {
+    if (known !== path && !inside(known, path) && !inside(path, known)) continue;
+    stamps.set(known, stamp + 1);
+    remembered.delete(known);
+  }
+}
+
+export const repositoryStamp = (path: string): number => stamps.get(path) ?? 0;
+/** True while the server watches `path` by file events, so an unchanged stamp means an unchanged repository. */
+export const repositoryVouched = (path: string): boolean => vouched.has(path);
+
+async function invoke<T>(command: string, payload: Record<string, unknown> = {}, ownSignal?: AbortSignal): Promise<T> {
+  const repo = typeof payload.path === "string" ? payload.path : "";
+  if (repo && REMEMBERED_ROUTES.has(command)) {
+    if (!stamps.has(repo)) stamps.set(repo, 0);
+    const stamp = stamps.get(repo)!;
+    const key = `${command}\n${JSON.stringify(payload)}`;
+    const kept = remembered.get(repo)?.get(key);
+    if (kept && kept.stamp === stamp && vouched.has(repo)) { requestCounts.remembered += 1; return kept.value as T; }
+    // The same question asked twice at once (two panels) is sent once.
+    const running = asking.get(key);
+    if (running && running.stamp === stamp) return running.promise as Promise<T>;
+    const promise: Promise<T> = send<T>(command, payload).then((value) => {
+      if (vouched.has(repo) && stamps.get(repo) === stamp) {
+        let map = remembered.get(repo);
+        if (!map) { map = new Map(); remembered.set(repo, map); }
+        if (map.size >= 64) map.clear();
+        map.set(key, { stamp, value });
+      }
+      return value;
+    }).finally(() => { if (asking.get(key)?.promise === promise) asking.delete(key); });
+    asking.set(key, { stamp, promise });
+    return promise;
+  }
+  try {
+    return await send<T>(command, payload, ownSignal);
+  } finally {
+    if (!READ_ROUTES.has(command) && !OTHER_READS.has(command)) {
+      // A write: to one repository, or (settings, connections) to anything.
+      if (repo) touchRepository(repo); else for (const known of [...stamps.keys()]) touchRepository(known);
+    }
+  }
+}
+
+// --- Watching the open tabs -------------------------------------------------
+type ChangeListener = (path: string, gitChanged: boolean) => void;
+const changeListeners = new Set<ChangeListener>();
+const watching = new Map<string, AbortController>();
+let watchedActive = "";
+
+/** Called with every change the server reports in a watched repository. */
+export function onRepositoryChange(listener: ChangeListener): () => void {
+  changeListeners.add(listener);
+  return () => { changeListeners.delete(listener); };
+}
+
+/** Watch exactly these repositories (the open tabs); `active` is the one on screen. */
+export function watchRepositories(paths: string[], active: string): void {
+  watchedActive = active;
+  for (const [path, controller] of watching) {
+    // Over plain HTTP every wait holds one of the browser's few connections:
+    // only the tab on screen is watched then.
+    if (paths.includes(path) && (path === active || rpcSocket)) continue;
+    controller.abort();
+    watching.delete(path);
+    vouched.delete(path);
+    if (!paths.includes(path)) { stamps.delete(path); remembered.delete(path); }
+  }
+  for (const path of paths) if (path && !watching.has(path)) startWatching(path);
+}
+
+function startWatching(path: string): void {
+  const controller = new AbortController();
+  watching.set(path, controller);
+  const stopped = () => controller.signal.aborted;
+  void (async () => {
+    let seen = -1;
+    let seenGit = -1;
+    let failures = 0;
+    while (!stopped()) {
+      try {
+        if (path !== watchedActive && !(await rpcConnect())) break;
+        const change = await invoke<RepositoryChange>("repository_wait_change", { path, since: seen }, controller.signal);
+        if (stopped()) return;
+        failures = 0;
+        const moved = seen >= 0 && change.version !== seen;
+        const gitChanged = change.gitVersion !== seenGit;
+        seen = change.version;
+        seenGit = change.gitVersion;
+        const reliable = change.mode === "events";
+        if (moved || reliable !== vouched.has(path)) touchRepository(path);
+        if (reliable) vouched.add(path); else vouched.delete(path);
+        if (moved) for (const listener of [...changeListeners]) listener(path, gitChanged);
+        // A repository the server can only poll costs a status scan per
+        // round: not worth it for a tab nobody is looking at.
+        if (change.mode === "poll" && path !== watchedActive) break;
+      } catch {
+        if (stopped()) return;
+        vouched.delete(path);
+        touchRepository(path);
+        // Backend restarting, or a repository git refuses: try again, less and less often.
+        failures += 1;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, 2000 * failures)));
+      }
+    }
+    if (watching.get(path) === controller) { watching.delete(path); vouched.delete(path); }
+  })();
+}
+
+async function send<T>(command: string, payload: Record<string, unknown> = {}, ownSignal?: AbortSignal): Promise<T> {
+  requestCounts.sent[command] = (requestCounts.sent[command] ?? 0) + 1;
   const request = DIFF_ROUTES.has(command) ? { ...payload, diffOptions: getDiffOptions() } : payload;
-  const signal = readSignal(command, payload);
+  const signal = ownSignal ?? readSignal(command, payload);
   const socket = await rpcConnect();
   if (socket) return rpcCall<T>(socket, command, request, signal);
   const connection = getApiConnection();
@@ -397,8 +550,9 @@ export const api = {
   undo: (path: string) => invoke<string>("undo_action", { path }),
   redo: (path: string) => invoke<string>("redo_action", { path }),
   lastCommitMessage: (path: string) => invoke<string>("last_commit_message", { path }),
-  discard: (path: string, files: string[] | "all") =>
-    invoke<CommandResult>("discard_paths", files === "all" ? { path, all: true } : { path, files }),
+  /** `submodules` (with "all"): also reset the changed submodules to their recorded commits. */
+  discard: (path: string, files: string[] | "all", submodules = false) =>
+    invoke<CommandResult>("discard_paths", files === "all" ? { path, all: true, submodules } : { path, files }),
   branchAction: (path: string, request: BranchActionRequest) => invoke<CommandResult>("branch_action", { path, ...request }),
   tagAction: (path: string, action: TagAction, name: string, remote: string | null = null, expect?: string | null) =>
     invoke<CommandResult>("tag_action", { path, action, name, remote, expect: expect ?? null }),
@@ -422,6 +576,7 @@ export const api = {
   lfsAction: (path: string, request: LfsActionRequest, streamId?: string) => invoke<string>("lfs_action", { path, ...request, streamId }),
   submoduleRemovalCheck: (path: string, target: string) => invoke<SubmoduleRemovalCheck>("submodule_removal_check", { path, target }),
   removeSubmodule: (path: string, target: string, force = false) => invoke<string>("submodule_remove", { path, target, force }),
+  addSubmodule: (path: string, url: string, target: string, branch: string, streamId?: string) => invoke<string>("submodule_add", { path, url, target, branch, streamId }),
   submodulePushCheck: (path: string, fetch = true) => invoke<{ issues: SubmodulePushIssue[] }>("submodule_push_check", { path, fetch }),
   submodulePushFix: (path: string, target: string, fix: SubmodulePushFix, branch?: string) => invoke<string>("submodule_push_fix", { path, target, fix, branch }),
   submoduleBulk: (path: string, action: SubmoduleBulkAction, targets: string[]) => invoke<SubmoduleBulkResult[]>("submodule_bulk", { path, action, targets }),

@@ -179,7 +179,10 @@ export function GkWipPanel({ repositoryPath, branch, changes, busy, operationAct
   };
 
   const discard = async (files: string[]) => {
-    if (!(await askConfirm("Discard changes", files.length === 1 ? `Discard all changes to ${files[0]}? Untracked files are deleted.` : `Discard changes to ${files.length} files? Untracked files are deleted.`, { confirm: "Discard", danger: true }))) return;
+    // A submodule row is reset as a whole: say so before it happens.
+    const subs = files.filter((file) => changes.some((change) => change.path === file && change.submodule));
+    const subNote = subs.length ? ` ${subs.length === 1 ? `The submodule ${subs[0]} is` : `The ${subs.length} submodules are`} reset to the commit this repository records: uncommitted changes and untracked files inside (nested submodules too) are deleted. Commits made there stay on their branch.` : "";
+    if (!(await askConfirm("Discard changes", `${files.length === 1 ? `Discard all changes to ${files[0]}?` : `Discard changes to ${files.length} files?`} Untracked files are deleted.${subNote}`, { confirm: "Discard", danger: true }))) return;
     await run("Discard changes", () => api.discard(repositoryPath, files));
   };
 
@@ -310,7 +313,9 @@ export function GkWipPanel({ repositoryPath, branch, changes, busy, operationAct
             finally { setExplaining(false); }
           }}>✨</button>
           <button type="button" className="ux-icon-button" title="Discard all changes" aria-label="Discard all changes" disabled={busy || changes.length === 0} onClick={async () => {
-            if (await askConfirm("Discard all changes", "Reset every tracked file to HEAD and delete all untracked files? This cannot be undone.", { confirm: "Discard all", danger: true })) await run("Discard all changes", () => api.discard(repositoryPath, "all"));
+            const subs = changes.filter((change) => change.submodule).length;
+            const subNote = subs ? ` The ${subs === 1 ? "changed submodule is" : `${subs} changed submodules are`} reset to ${subs === 1 ? "its" : "their"} recorded commit${subs === 1 ? "" : "s"} too: uncommitted changes and untracked files inside are deleted (commits made there stay on their branch).` : "";
+            if (await askConfirm("Discard all changes", `Reset every tracked file to HEAD and delete all untracked files?${subNote} This cannot be undone.`, { confirm: "Discard all", danger: true })) await run("Discard all changes", () => api.discard(repositoryPath, "all", subs > 0));
           }}><Icon name="trash" /></button>
         </div>
       </header>
