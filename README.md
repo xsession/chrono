@@ -277,6 +277,7 @@ nested several levels deep.
   folder it goes in (empty: its own name; `libs/` means inside `libs`) and
   optionally the branch to follow. It is cloned with its own submodules, and
   the result is staged with `.gitmodules` for you to commit.
+- **Fix detached HEADs:** *Fix detached HEADs…* in the submodule view (also the ⚠ counter on the SUBMODULES section, the right-click menus, and *Fix detached…* for a selection) lists every submodule that is on no branch and what can be done: switch to the branch that points at it, create the local branch for a remote one, or move a branch up to commits made while detached. Those fixes never change what is checked out and are ticked for you. Checking out a branch tip when the submodule is behind is offered but never ticked, and commits that are on no branch get a new branch. Each fix is checked again before it runs.
 - **Work inside submodules is protected.**
   - Before anything checks out another commit in a submodule (pull with
     submodules, update, *Update to remote*), commits on a detached HEAD that

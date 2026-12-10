@@ -874,6 +874,16 @@ export type FolderListing = {
 };
 
 export type SubmoduleBulkAction = "fetch" | "update" | "update_remote" | "pull" | "push" | "attach" | "record";
+/** How one detached submodule can be put back on a branch (server/src/submodules.ts detachedPlan). */
+export type DetachedFix = {
+  path: string;
+  head: string;
+  action: "switch" | "create" | "fast_forward" | "checkout_tip" | "keep_branch" | "none";
+  branch: string | null;
+  from: string | null;
+  detail: string;
+  recommended: boolean;
+};
 export type SubmoduleBulkResult = { path: string; status: "ok" | "skipped" | "failed"; message: string };
 export type SubmoduleForeachResult = { path: string; code: number | null; stdout: string; stderr: string; ms: number };
 export type SubmoduleManifest = {

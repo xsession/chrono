@@ -3,6 +3,7 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import { api } from "../../api";
 import type { SubmoduleAction, SubmoduleBulkAction, SubmoduleBulkResult, SubmoduleForeachResult, SubmoduleNode, SubmoduleTree } from "../../types";
 import { SubmoduleMindMap } from "./SubmoduleMindMap";
+import { DetachedFixDialog, detachedNodes } from "./DetachedFixDialog";
 import { Icon } from "../Icon";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { askConfirm, askFields, askText } from "../DialogHost";
@@ -124,6 +125,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
   const [results, setResults] = useState<Results | null>(null);
   const [working, setWorking] = useState<string | null>(null);
   const [manifest, setManifest] = useState<string | null>(null);
+  const [fixDetachedFor, setFixDetachedFor] = useState<string[] | null>(null);
   const menu = useContextMenu();
   const switchMode = (next: Mode) => { setMode(next); localStorage.setItem(MODE_KEY, next); };
 
@@ -267,6 +269,8 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
       { id: "update-tree", label: "Update with nested", icon: "download", disabled: busy || !node.children, onSelect: () => void bulk("update", subtree(node.path), `Update ${node.name} and nested`) },
       { id: "run-tree", label: "Run command here and nested…", icon: "terminal", disabled: busy || !initialized, onSelect: () => void foreach(subtree(node.path)) },
       { kind: "separator", id: "s2" },
+      { id: "fix-detached", label: node.children ? "Fix detached HEADs here and nested…" : "Fix detached HEAD…", icon: "branch", disabled: busy || !initialized || !detachedNodes((tree?.nodes ?? []).filter((entry) => subtree(node.path).includes(entry.path))).length, onSelect: () => setFixDetachedFor([node.path]) },
+      { kind: "separator", id: "s-fix" },
       { id: "copy", label: "Copy path", icon: "copy", onSelect: () => { void navigator.clipboard?.writeText(node.path); pushToast(`Copied ${node.path}`, "success", 2000); } },
       { id: "copy-url", label: "Copy URL", icon: "copy", disabled: !node.url, onSelect: () => { void navigator.clipboard?.writeText(node.url ?? ""); } },
       { id: "copy-sha", label: "Copy commit", icon: "copy", onSelect: () => { void navigator.clipboard?.writeText(node.commit); } },
@@ -303,6 +307,10 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
             <button type="button" className={mode === "mindmap" ? "is-active" : ""} aria-pressed={mode === "mindmap"} onClick={() => switchMode("mindmap")}>Mind map</button>
           </div>
           <button type="button" className="ux-button compact" disabled={busy} onClick={() => void addSubmoduleFlow(repositoryPath, run).then((added) => { if (added) void load(); })} title="Clone a repository into this one as a submodule">Add submodule…</button>
+          {(() => {
+            const detached = detachedNodes(tree?.nodes).length;
+            return <button type="button" className="ux-button compact sm-detached-button" disabled={busy || !detached} onClick={() => setFixDetachedFor([])} title={detached ? `${detached} submodule(s) on a detached HEAD: put them back on their branches` : "Every submodule is on a branch"}>{detached ? <b>⚠ {detached}</b> : null}Fix detached HEADs…</button>;
+          })()}
           <button type="button" className="ux-button compact" disabled={!tree?.nodes.length} onClick={() => void showManifest()} title="Every submodule's URL, pinned and checked-out commit as JSON">Manifest</button>
           <button type="button" className="ux-button compact" disabled={busy || !tree?.nodes.length} onClick={() => void act("Update all submodules", "update", "")} title="git submodule update --init --recursive">Update all</button>
           <button type="button" className="ux-button compact" disabled={busy || !tree?.nodes.length} onClick={() => void act("Fetch all submodules", "fetch", "")}>Fetch all</button>
@@ -346,6 +354,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
                 <button key={entry.action} type="button" className="ux-button compact" disabled={busy || working !== null} title={entry.title} onClick={() => void bulk(entry.action, [...picked], `${entry.label} (${picked.size})`)}>{entry.label}</button>
               ))}
               <button type="button" className="ux-button compact" disabled={busy || working !== null} onClick={() => void foreach([...picked])} title="Run a shell command in every selected submodule">Run command…</button>
+              <button type="button" className="ux-button compact" disabled={busy || working !== null} onClick={() => setFixDetachedFor([...picked])} title="Put the selected detached submodules back on their branches, with a preview">Fix detached…</button>
             </span>
           )}
           {working && <span className="sm-working"><i className="ux-spinner" />{working}…</span>}
@@ -495,6 +504,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
         </div>
       )}
       {menu.element}
+      {fixDetachedFor && <DetachedFixDialog repositoryPath={repositoryPath} targets={fixDetachedFor} onClose={(changed) => { setFixDetachedFor(null); if (changed) void run("Fix detached HEADs", async () => undefined).then(() => load()); }} />}
     </section>
   );
 }

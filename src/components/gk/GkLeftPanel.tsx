@@ -4,6 +4,7 @@ import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactN
 import { api } from "../../api";
 import type { BranchRef, FlowType, GitflowConfig, RefGroups, RemoteRecord, StashFile, SubmoduleTree, TagRecord } from "../../types";
 import { addSubmoduleFlow, askRemoveSubmodule, submoduleStatus } from "./SubmoduleMap";
+import { DetachedFixDialog, detachedNodes } from "./DetachedFixDialog";
 import { CleanupDialog, PullRequestDialog } from "./HostingDialogs";
 import type { SettingsTab } from "../settings/RepoSettings";
 import { Icon, type IconName } from "../Icon";
@@ -93,6 +94,8 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
   const [stashFiles, setStashFiles] = useState<StashFile[] | null>(null);
   const menu = useContextMenu();
   const [subTree, setSubTree] = useState<SubmoduleTree | null>(null);
+  // Fix detached HEADs dialog: the submodules it covers ([] = all), or closed.
+  const [fixDetachedFor, setFixDetachedFor] = useState<string[] | null>(null);
   const [addRemoteOpen, setAddRemoteOpen] = useState(false);
   const github = useGithubPanel(repositoryPath, refreshKey, run);
   const [openSubs, setOpenSubs] = useState<Set<string>>(new Set());
@@ -484,7 +487,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
     return rows;
   };
 
-  const section = (id: SectionId, title: string, icon: IconName, count: number, body: ReactNode, extra?: { onAdd?: () => void; addTitle?: string; onContext?: (event: ReactMouseEvent) => void; always?: boolean; sort?: SortSection }) => {
+  const section = (id: SectionId, title: string, icon: IconName, count: number, body: ReactNode, extra?: { onAdd?: () => void; addTitle?: string; onContext?: (event: ReactMouseEvent) => void; always?: boolean; sort?: SortSection; action?: ReactNode }) => {
     const isCollapsed = collapsed.has(id);
     // Empty sections are noise: hide them unless the user is filtering.
     const alwaysShown = id === "local" || id === "remote" || extra?.always === true;
@@ -502,6 +505,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
             const sortSection = extra.sort;
             return <button type="button" className={`gk-section-add gk-section-sort${sorts[sortSection] !== "name" ? " is-active" : ""}`} title={`Sort: ${SORT_LABEL[sorts[sortSection]]}`} aria-label={`Sort ${title.toLowerCase()}: ${SORT_LABEL[sorts[sortSection]]}`} onClick={(event) => { event.stopPropagation(); menu.open(event, sortMenu(sortSection), `Sort ${title.toLowerCase()}`); }}>{sorts[sortSection] === "newest" || sorts[sortSection] === "oldest" ? "◷" : "A↓"}</button>;
           })()}
+          {extra?.action}
           {extra?.onAdd && <button type="button" className="gk-section-add" title={extra.addTitle} aria-label={extra.addTitle} onClick={extra.onAdd}><Icon name="plus" /></button>}
         </header>
         {!isCollapsed && <div className="gk-section-body" role="tree">{body}</div>}
@@ -557,6 +561,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
                   { id: "update", label: node.state === "uninitialized" ? "Initialize (recursive)" : "Check out the recorded commit", disabled: busy, onSelect: () => run(`Update ${node.path}`, () => api.submoduleAction(repositoryPath, "update", node.path)) },
                   { id: "pull", label: "Pull (fast-forward)", icon: "download", disabled: busy || node.state === "uninitialized", onSelect: () => run(`Pull ${node.path}`, async () => { const [result] = await api.submoduleBulk(repositoryPath, "pull", [node.path]); if (result?.status === "failed") throw new Error(result.message); return result?.message; }) },
                   { id: "push", label: "Push", icon: "upload", disabled: busy || node.state === "uninitialized", onSelect: () => run(`Push ${node.path}`, async () => { const [result] = await api.submoduleBulk(repositoryPath, "push", [node.path]); if (result?.status === "failed") throw new Error(result.message); return result?.message; }) },
+                  ...(node.state !== "uninitialized" && !node.branch ? [{ id: "fix-detached", label: "Fix detached HEAD…", icon: "branch" as const, disabled: busy, onSelect: () => setFixDetachedFor([node.path]) }] : []),
                   { id: "copy", label: "Copy path", icon: "copy", onSelect: () => copy(node.path) },
                   { kind: "separator", id: "s-remove" },
                   { id: "remove", label: "Remove from repository…", icon: "trash", danger: true, disabled: busy || node.state === "conflict", onSelect: async () => {
@@ -568,6 +573,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
                 <i className={`sm-dot sm-tone-${status.tone}`} aria-hidden="true" />
                 <span className="gk-ref-name">{node.name}</span>
                 {status.tone !== "ok" && <span className={`gk-sub-badge sm-tone-${status.tone}`}>{status.tone === "dirty" ? `✎${node.changes + node.untracked}` : status.tone === "drift" ? "moved" : status.tone === "off" ? "off" : "!"}</span>}
+                {node.state !== "uninitialized" && !node.branch && <span className="gk-sub-badge sm-tone-off" title={`Detached HEAD at ${node.commit.slice(0, 8)} (right-click › Fix detached HEAD…)`}>HEAD</span>}
                 {(() => { const badge = forkBadge(forkByPath.get(node.path)); return badge ? <span className={`gk-sub-badge gk-fork-badge${badge.stale ? " is-behind" : ""}`} title={badge.title}>⑂{badge.stale ? badge.text.replace(/^fork /, "") : ""}</span> : null; })()}
                 {node.children > 0 && !isOpen && node.attentionBelow > 0 && <span className="gk-sub-badge sm-tone-attention" title={`${node.attentionBelow} nested submodule(s) need attention`}>{node.attentionBelow}↓</span>}
               </div>
@@ -576,6 +582,9 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
             onAdd: () => void addSubmoduleFlow(repositoryPath, run),
             addTitle: "Add submodule…",
             always: true,
+            action: detachedNodes(subNodes).length > 0
+              ? <button type="button" className="gk-section-add sm-detached-button" disabled={busy} title={`${detachedNodes(subNodes).length} submodule(s) on a detached HEAD: put them back on their branches…`} aria-label="Fix detached HEADs" onClick={(event) => { event.stopPropagation(); setFixDetachedFor([]); }}><b>⚠</b>{detachedNodes(subNodes).length}</button>
+              : undefined,
             onContext: (event) => {
               const all = subNodes.map((node) => node.path);
               const bulk = (action: "pull" | "push", label: string) => run(label, async () => {
@@ -587,6 +596,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
               });
               menu.open(event, [
                 { id: "add", label: "Add submodule…", icon: "plus", disabled: busy, onSelect: () => void addSubmoduleFlow(repositoryPath, run) },
+                { id: "fix-detached", label: `Fix detached HEADs… (${detachedNodes(subNodes).length})`, icon: "branch", disabled: busy || !all.length, onSelect: () => setFixDetachedFor([]) },
                 { kind: "separator", id: "s0" },
                 { id: "update-all", label: "Initialize & update all (recursive)", icon: "submodule", disabled: busy || !all.length, onSelect: () => run("Initialize & update submodules", () => api.updateAllSubmodules(repositoryPath, false)) },
                 { id: "remote-all", label: "Update all to remote branch tips", disabled: busy || !all.length, onSelect: () => run("Update submodules to remote tips", () => api.updateAllSubmodules(repositoryPath, true)) },
@@ -739,6 +749,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
       {github.dialogs}
       {addRemoteOpen && <AddRemoteDialog repositoryPath={repositoryPath} remotes={remotes} run={run} onClose={() => setAddRemoteOpen(false)} onOpenSettings={onOpenSettings ? () => { setAddRemoteOpen(false); onOpenSettings("hosting"); } : undefined} />}
       {cleanupOpen && <CleanupDialog repositoryPath={repositoryPath} onClose={() => setCleanupOpen(false)} run={run} />}
+      {fixDetachedFor && <DetachedFixDialog repositoryPath={repositoryPath} targets={fixDetachedFor} onClose={(changed) => { setFixDetachedFor(null); if (changed) void run("Fix detached HEADs", async () => undefined); }} />}
     </aside>
   );
 }

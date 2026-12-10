@@ -1166,3 +1166,15 @@ html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid
 .pc-fixes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .pc-notes { margin: 10px 0 0; padding-left: 0; list-style: none; font-size: 12px; color: var(--gk-green); display: grid; gap: 3px; }
 .pc-error { margin: 8px 0 0; color: var(--gk-red); font-size: 12.5px; }
+
+/* Fix detached HEADs dialog */
+.df-item { cursor: pointer; }
+.df-item.is-blocked { cursor: default; opacity: .75; }
+.df-item > header input { margin: 0; }
+.df-item .pc-tag { color: var(--gk-grey); }
+.df-item .pc-tag.df-safe { color: var(--gk-teal); }
+.df-result.is-failed { color: var(--gk-red, #e5534b); }
+.df-result.is-skipped { color: var(--gk-grey); }
+.sm-detached-button b { color: var(--gk-orange); margin-right: 4px; }
+.gk-section-add.sm-detached-button { width: auto; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; white-space: nowrap; font-size: 11px; color: var(--gk-orange); }
+.gk-section-add.sm-detached-button b { margin: 0; }

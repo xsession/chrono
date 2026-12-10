@@ -766,6 +766,184 @@ export async function attachDetachedSubmodules(inputPath: string, scope: string[
   return attached.sort();
 }
 
+/** How one detached submodule can be put back on a branch (see detachedPlan). */
+export interface DetachedFix {
+  path: string;
+  /** The detached commit; applying checks it is still checked out. */
+  head: string;
+  /** switch: a local branch points at HEAD · create: a remote branch does,
+   *  make the local one · fast_forward: a local branch is behind HEAD (commits
+   *  were made on the detached HEAD), move it up · checkout_tip: HEAD is
+   *  behind its branch, check out the branch tip (moves the checkout) ·
+   *  keep_branch: commits on no branch, give them a new one · none. */
+  action: "switch" | "create" | "fast_forward" | "checkout_tip" | "keep_branch" | "none";
+  branch: string | null;
+  /** The ref the branch is created from or moved to (create, fast_forward, checkout_tip). */
+  from: string | null;
+  detail: string;
+  /** Safe to do without asking: nothing is checked out differently. */
+  recommended: boolean;
+}
+
+const inScopeOf = (scope: string[]) => (file: string) => !scope.length || scope.some((target) => !target || target === "." || file === target || file.startsWith(`${target}/`));
+const isKeptBranch = (name: string) => name.startsWith("chrono/kept-");
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+async function planOne(parentAbsolute: string, relative: string, absolute: string, display: string, head: string): Promise<DetachedFix> {
+  const fix = (action: DetachedFix["action"], branch: string | null, from: string | null, detail: string, recommended: boolean): DetachedFix => ({ path: display, head, action, branch, from, detail, recommended });
+  const count = async (range: string) => Number((await runGit(absolute, ["rev-list", "--count", range])).stdout.trim()) || 0;
+  const isAncestor = async (older: string, newer: string) => (await runGit(absolute, ["merge-base", "--is-ancestor", older, newer])).code === 0;
+  const tracked = await trackingBranch(await readModulesFile(parentAbsolute), relative, absolute).catch(() => null);
+  const wanted = tracked?.branch ?? null;
+  const refs = (await runGit(absolute, ["for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads", "refs/remotes"])).stdout
+    .split("\n").filter(Boolean).map((line) => { const [ref, sha] = line.split("\0"); return { ref, sha }; })
+    .filter((entry) => !entry.ref.endsWith("/HEAD"));
+  const locals = new Map(refs.filter((entry) => entry.ref.startsWith("refs/heads/")).map((entry) => [entry.ref.slice(11), entry.sha]));
+  const remotes = refs.filter((entry) => entry.ref.startsWith("refs/remotes/")).map((entry) => ({ short: entry.ref.slice(13), sha: entry.sha }));
+  const order = (names: string[]) => [...names].sort((a, b) => Number(b === wanted) - Number(a === wanted) || Number(isKeptBranch(a)) - Number(isKeptBranch(b)) || a.localeCompare(b));
+
+  // 1. A local branch already points at HEAD.
+  const pointing = order([...locals].filter(([, sha]) => sha === head).map(([name]) => name));
+  if (pointing.length) return fix("switch", pointing[0], null, `${pointing[0]} points at this commit: switch to it`, true);
+
+  // 2. A remote branch points at HEAD: create its local branch, or move a
+  //    local one that is only behind.
+  const remoteTips = remotes.filter((entry) => entry.sha === head).map((entry) => entry.short);
+  const preferredRemote = [...remoteTips].sort((a, b) => Number(b === `${tracked?.remote}/${wanted}`) - Number(a === `${tracked?.remote}/${wanted}`) || Number(b.startsWith("origin/")) - Number(a.startsWith("origin/")) || a.localeCompare(b))[0];
+  if (preferredRemote) {
+    const name = preferredRemote.slice(preferredRemote.indexOf("/") + 1);
+    const local = locals.get(name);
+    if (!local) return fix("create", name, preferredRemote, `${preferredRemote} points at this commit: create ${name} tracking it`, true);
+    if (await isAncestor(local, head)) return fix("fast_forward", name, head, `${preferredRemote} points at this commit and ${name} is ${await count(`${local}..${head}`)} behind: fast-forward ${name} and switch to it`, true);
+  }
+
+  // 3. A branch is behind HEAD: move it up. When HEAD is on a remote, the
+  //    commits in between came from there, so only the tracked branch is
+  //    moved (never some feature branch that happens to be an ancestor);
+  //    otherwise they were made on the detached HEAD and any branch they
+  //    were made on top of takes them.
+  const onRemote = (await runGit(absolute, ["for-each-ref", "--count=1", "--contains", head, "--format=%(refname)", "refs/remotes"])).stdout.trim() !== "";
+  const behindHead: Array<{ name: string; ahead: number }> = [];
+  for (const [name, sha] of locals) {
+    if (isKeptBranch(name) || (onRemote && name !== wanted)) continue;
+    if (await isAncestor(sha, head)) behindHead.push({ name, ahead: await count(`${sha}..${head}`) });
+  }
+  behindHead.sort((a, b) => Number(b.name === wanted) - Number(a.name === wanted) || a.ahead - b.ahead);
+  if (behindHead.length) {
+    const best = behindHead[0];
+    return fix("fast_forward", best.name, head, onRemote
+      ? `${best.name} is ${plural(best.ahead, "commit")} behind this commit: fast-forward ${best.name} and switch to it (nothing is checked out differently)`
+      : `${plural(best.ahead, "commit")} made on the detached HEAD ${best.ahead === 1 ? "goes" : "go"} onto ${best.name} (fast-forward, nothing is checked out differently)`, true);
+  }
+
+  // 4. The checkout is behind its branch (the parent records an older commit):
+  //    checking out the tip moves it, so this is offered, not done by default.
+  if (wanted) {
+    const localSha = locals.get(wanted);
+    const remoteRef = tracked ? `${tracked.remote}/${wanted}` : null;
+    const remoteSha = remoteRef ? remotes.find((entry) => entry.short === remoteRef)?.sha : undefined;
+    const target = localSha && await isAncestor(head, localSha) && (!remoteSha || await isAncestor(remoteSha, localSha)) ? { ref: wanted, sha: localSha }
+      : remoteSha && await isAncestor(head, remoteSha) && (!localSha || await isAncestor(localSha, remoteSha)) ? { ref: remoteRef!, sha: remoteSha }
+      : null;
+    if (target) {
+      const dirty = (await runGit(absolute, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])).stdout.trim() !== "";
+      const behind = await count(`${head}..${target.sha}`);
+      return fix("checkout_tip", wanted, target.ref, dirty
+        ? `${plural(behind, "commit")} behind ${target.ref}, but it has local changes: commit or stash them first`
+        : `${plural(behind, "commit")} behind ${target.ref}: check out ${wanted} at its tip (the parent will show the submodule as moved)`, false);
+    }
+  }
+
+  // 5. Commits that nothing else holds: a new branch keeps them.
+  const held = (await runGit(absolute, ["for-each-ref", "--count=1", "--contains", head, "--format=%(refname)"])).stdout.trim();
+  if (!held) {
+    const name = `${wanted ?? "detached"}-${head.slice(0, 8)}`;
+    return fix("keep_branch", name, null, `Commits on no branch: create ${name} here and switch to it`, true);
+  }
+  return fix("none", null, null, wanted ? `This commit is not on ${wanted}'s line and no branch can take it without moving code: left as it is` : "No branch fits this commit: left as it is", false);
+}
+
+/** Every detached submodule (nested ones included, within `scope`) and how it
+ *  can be put back on a branch. Nothing is changed. */
+export async function detachedPlan(inputPath: string, scope: string[] = []): Promise<DetachedFix[]> {
+  const root = await repositoryRoot(inputPath);
+  const inScope = inScopeOf(scope);
+  const links = (await walkGitlinks(root)).filter((link) => link.head && inScope(link.path));
+  const plans: DetachedFix[] = [];
+  await pool(links, 6, async (link) => {
+    const absolute = path.join(root, link.path);
+    if ((await runGit(absolute, ["symbolic-ref", "-q", "HEAD"])).code === 0) return;
+    const parentAbsolute = link.parent ? path.join(root, link.parent) : root;
+    const relative = link.parent ? link.path.slice(link.parent.length + 1) : link.path;
+    plans.push(await planOne(parentAbsolute, relative, absolute, link.path, link.head!));
+  });
+  return plans.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Applies chosen fixes from detachedPlan. Each one is checked again first: a
+ *  submodule that is no longer at the planned commit is skipped. */
+export async function fixDetached(inputPath: string, fixes: Array<Pick<DetachedFix, "path" | "head" | "action" | "branch" | "from">>): Promise<SubmoduleBulkResult[]> {
+  const root = await repositoryRoot(inputPath);
+  const known = new Set((await walkGitlinks(root)).map((link) => link.path));
+  const results: SubmoduleBulkResult[] = [];
+  // Parents first: their switches never touch nested checkouts, but the order keeps the report readable.
+  for (const item of [...fixes].sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path))) {
+    const done = (status: SubmoduleBulkResult["status"], message: string) => { results.push({ path: item.path, status, message }); };
+    if (!known.has(item.path) || item.action === "none") { done("skipped", "nothing to do"); continue; }
+    const absolute = path.join(root, item.path);
+    try {
+      if ((await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"])).code === 0) { done("skipped", "already on a branch"); continue; }
+      const head = (await runGit(absolute, ["rev-parse", "HEAD"])).stdout.trim();
+      if (head !== item.head) { done("skipped", "the checkout changed since the plan was made; look again"); continue; }
+      const branch = item.branch ?? "";
+      if (!branch || (await runGit(absolute, ["check-ref-format", "--branch", branch])).code !== 0) { done("failed", `invalid branch name ${branch}`); continue; }
+      const localSha = (await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/heads/${branch}`])).stdout.trim();
+      switch (item.action) {
+        case "switch":
+          if (localSha !== head) { done("skipped", `${branch} moved since the plan was made`); continue; }
+          await checkedStdout(absolute, ["switch", "--quiet", branch]);
+          done("ok", `switched to ${branch}`);
+          break;
+        case "create":
+          if (localSha) { done("skipped", `${branch} exists by now`); continue; }
+          await checkedStdout(absolute, ["switch", "--quiet", "-c", branch, "--track", item.from ?? ""]);
+          done("ok", `created ${branch} tracking ${item.from}`);
+          break;
+        case "fast_forward":
+          if (!localSha || (await runGit(absolute, ["merge-base", "--is-ancestor", localSha, head])).code !== 0) { done("skipped", `${branch} is no longer behind this commit`); continue; }
+          await checkedStdout(absolute, ["branch", "-f", branch, head]);
+          await checkedStdout(absolute, ["switch", "--quiet", branch]);
+          done("ok", `moved ${branch} up to ${head.slice(0, 8)} and switched to it`);
+          break;
+        case "checkout_tip": {
+          if ((await runGit(absolute, ["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])).stdout.trim()) { done("skipped", "has local changes: commit or stash them first"); continue; }
+          const target = (await runGit(absolute, ["rev-parse", "-q", "--verify", `${item.from ?? branch}^{commit}`])).stdout.trim();
+          if (!target || (await runGit(absolute, ["merge-base", "--is-ancestor", head, target])).code !== 0) { done("skipped", `${item.from} is no longer ahead of this commit`); continue; }
+          if (!localSha) await checkedStdout(absolute, ["switch", "--quiet", "-c", branch, "--track", item.from ?? ""]);
+          else {
+            if (localSha !== target) {
+              if ((await runGit(absolute, ["merge-base", "--is-ancestor", localSha, target])).code !== 0) { done("skipped", `${branch} has commits ${item.from} lacks`); continue; }
+              await checkedStdout(absolute, ["branch", "-f", branch, target]);
+            }
+            await checkedStdout(absolute, ["switch", "--quiet", branch]);
+          }
+          done("ok", `checked out ${branch} at ${target.slice(0, 8)} (the parent records another commit: record or update it)`);
+          break;
+        }
+        case "keep_branch":
+          if (localSha) { done("skipped", `${branch} exists by now`); continue; }
+          await checkedStdout(absolute, ["switch", "--quiet", "-c", branch]);
+          done("ok", `created ${branch} at ${head.slice(0, 8)} and switched to it`);
+          break;
+      }
+    } catch (error) {
+      const text = String((error as Error)?.message ?? error);
+      done("failed", gitErrorText(text) || text);
+    }
+  }
+  return results;
+}
+
 /** Adds what attachDetachedSubmodules did to a command's output. */
 export async function withAttachedSubmodules<T extends { stdout: string }>(inputPath: string, result: T, scope: string[] = []): Promise<T> {
   const attached = await attachDetachedSubmodules(inputPath, scope).catch(() => []);
