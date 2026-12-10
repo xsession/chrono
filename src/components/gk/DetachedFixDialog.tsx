@@ -32,6 +32,9 @@ export function DetachedFixDialog({ repositoryPath, targets = [], onClose }: Pro
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [results, setResults] = useState<SubmoduleBulkResult[] | null>(null);
+  // Per submodule: which of its choices is picked, and an edited branch name.
+  const [picks, setPicks] = useState<Map<string, number>>(new Map());
+  const [names, setNames] = useState<Map<string, string>>(new Map());
   const targetKey = targets.join("\n");
 
   const load = async () => {
@@ -40,6 +43,8 @@ export function DetachedFixDialog({ repositoryPath, targets = [], onClose }: Pro
     try {
       const next = await api.detachedPlan(repositoryPath, targets);
       setPlan(next);
+      setPicks(new Map());
+      setNames(new Map());
       setChosen(new Set(next.filter((item) => item.recommended && item.action !== "none").map((item) => item.path)));
     } catch (reason) {
       setError(String(reason).replace(/^Error: /, ""));
@@ -53,7 +58,7 @@ export function DetachedFixDialog({ repositoryPath, targets = [], onClose }: Pro
     setWorking(true);
     setError(null);
     try {
-      setResults(await api.fixDetached(repositoryPath, plan.filter((item) => chosen.has(item.path))));
+      setResults(await api.fixDetached(repositoryPath, fixable.filter((item) => chosen.has(item.path)).map(pickedFix)));
     } catch (reason) {
       setError(String(reason).replace(/^Error: /, ""));
     } finally {
@@ -61,8 +66,22 @@ export function DetachedFixDialog({ repositoryPath, targets = [], onClose }: Pro
     }
   };
 
+  const choicesOf = (item: DetachedFix) => (item.choices?.length ? item.choices : [item]);
+  const pickedFix = (item: DetachedFix): DetachedFix => {
+    const choice = choicesOf(item)[picks.get(item.path) ?? 0] ?? item;
+    const name = names.get(item.path);
+    return choice.action === "keep_branch" && name?.trim() ? { ...choice, branch: name.trim() } : choice;
+  };
+  const pick = (item: DetachedFix, index: number) => {
+    setPicks((current) => new Map(current).set(item.path, index));
+    setNames((current) => { const next = new Map(current); next.delete(item.path); return next; });
+    // Picking another fix means wanting it done.
+    const choice = choicesOf(item)[index];
+    if (choice && choice.action !== "none" && !/local changes/.test(choice.detail)) setChosen((current) => new Set(current).add(item.path));
+  };
+  const optionLabel = (choice: DetachedFix) => `${LABEL[choice.action]}${choice.branch && choice.action !== "none" ? `: ${choice.branch}` : ""}${choice.from && choice.action === "create" ? ` (from ${choice.from})` : ""}`;
   const toggle = (path: string) => setChosen((current) => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
-  const fixable = plan?.filter((item) => item.action !== "none" && !/local changes/.test(item.detail)) ?? [];
+  const fixable = plan?.filter((item) => { const fix = pickedFix(item); return fix.action !== "none" && !/local changes/.test(fix.detail); }) ?? [];
   const changed = Boolean(results?.some((item) => item.status === "ok"));
   const close = () => { if (!working) onClose(changed); };
 
@@ -79,17 +98,30 @@ export function DetachedFixDialog({ repositoryPath, targets = [], onClose }: Pro
           {plan && !results && plan.length > 0 && (
             <div className="pc-list">
               {plan.map((item) => {
-                const blocked = item.action === "none" || /local changes/.test(item.detail);
+                const choices = choicesOf(item);
+                const index = picks.get(item.path) ?? 0;
+                const current = choices[index] ?? item;
+                const blocked = current.action === "none" || /local changes/.test(current.detail);
                 return (
-                  <label key={item.path} className={`pc-issue df-item${blocked ? " is-blocked" : ""}`}>
+                  <div key={item.path} className={`pc-issue df-item${blocked ? " is-blocked" : ""}`}>
                     <header>
-                      <input type="checkbox" disabled={blocked || working} checked={chosen.has(item.path)} onChange={() => toggle(item.path)} aria-label={`Fix ${item.path}`} />
+                      <input type="checkbox" disabled={blocked || working} checked={chosen.has(item.path) && !blocked} onChange={() => toggle(item.path)} aria-label={`Fix ${item.path}`} />
                       <strong>{item.path}</strong>
                       <code title={item.head}>{item.head.slice(0, 8)}</code>
-                      <span className={`pc-tag${item.recommended ? " df-safe" : ""}`}>{LABEL[item.action]}{item.branch && item.action !== "none" ? `: ${item.branch}` : ""}</span>
+                      {(item.tags ?? []).map((tag) => <span key={tag} className="df-ref is-tag" title={`Tag ${tag} is on this commit`}>🏷 {tag}</span>)}
+                      {choices.length > 1
+                        ? <select className={`df-choice${current.recommended ? " df-safe" : ""}`} value={index} disabled={working} onChange={(event) => pick(item, Number(event.target.value))} aria-label={`Fix for ${item.path}`}>
+                            {choices.map((choice, position) => <option key={`${choice.action}:${choice.branch}`} value={position}>{optionLabel(choice)}{position === 0 && choice.recommended ? " — recommended" : ""}</option>)}
+                          </select>
+                        : <span className={`pc-tag${current.recommended ? " df-safe" : ""}`}>{optionLabel(current)}</span>}
                     </header>
-                    <p>{item.detail}</p>
-                  </label>
+                    <p>{current.detail}</p>
+                    {current.action === "keep_branch" && (
+                      <label className="df-name">Branch name
+                        <input type="text" value={names.get(item.path) ?? current.branch ?? ""} disabled={working} spellCheck={false} onChange={(event) => { const value = event.target.value; setNames((map) => new Map(map).set(item.path, value)); }} />
+                      </label>
+                    )}
+                  </div>
                 );
               })}
             </div>

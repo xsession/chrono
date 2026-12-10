@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent } from "react";
 import type {
   ConflictFileDetail,
   ConflictFileSummary,
   ConflictResolutionRequest,
   ConflictStage,
-  RepositoryOperationKind
+  RepositoryOperationKind,
+  SubmoduleConflictInfo,
+  SubmoduleConflictSide
 } from "../types";
 import { api } from "../api";
 import { parseConflictBlocks, replaceConflictBlock } from "../conflictMarkers";
@@ -43,13 +45,28 @@ function MarkedLine({ text, mark }: { text: string; mark: LineMark | undefined }
   );
 }
 
+/** Which part of a conflict block each line of the edited text is in. */
+function markerRegions(lines: string[]): Array<"current" | "incoming" | "base" | "marker" | null> {
+  let region: "current" | "incoming" | "base" | null = null;
+  return lines.map((line) => {
+    if (line.startsWith("<<<<<<<")) { region = "current"; return "marker"; }
+    if (line.startsWith("|||||||") && region) { region = "base"; return "marker"; }
+    if (line.startsWith("=======") && region) { region = "incoming"; return "marker"; }
+    if (line.startsWith(">>>>>>>") && region) { region = null; return "marker"; }
+    return region;
+  });
+}
+
 const ORIGIN_LABEL: Record<Origin, string> = { base: "unchanged", current: "yours", incoming: "theirs", both: "both sides", edited: "edited by hand", conflict: "unresolved", marker: "marker" };
 
-function StagePreview({ label, stage, marks, changed }: { label: string; stage: ConflictStage | null; marks?: LineMark[]; changed?: number }) {
+type Side = "base" | "current" | "incoming";
+const SIDE_WORD: Record<Side, string> = { base: "common ancestor", current: "yours", incoming: "theirs" };
+
+function StagePreview({ side, label, refName, stage, marks, changed }: { side: Side; label: string; refName?: string | null; stage: ConflictStage | null; marks?: LineMark[]; changed?: number }) {
   return (
-    <section className="ux-conflict-stage">
+    <section className={`ux-conflict-stage side-${side}`}>
       <header>
-        <strong>{label}</strong>
+        <strong><i className="ux-side-dot" />{label} <em className="ux-side-word">{SIDE_WORD[side]}</em>{refName && <small className="ux-side-ref" title={refName}>{refName}</small>}</strong>
         {stage && <span>{changed !== undefined && changed > 0 ? `${changed} changed line${changed === 1 ? "" : "s"} · ` : ""}{stage.kind === "gitlink" ? "submodule" : stage.kind === "symlink" ? "symlink" : formatSize(stage.size)}</span>}
       </header>
       {!stage && <div className="ux-stage-empty"><Icon name="minus" /><span>Deleted on this side</span></div>}
@@ -69,6 +86,89 @@ function StagePreview({ label, stage, marks, changed }: { label: string; stage: 
         ? <pre className="ux-merge-lines">{splitLines(stage.text).map((line, index) => <MarkedLine key={index} text={line} mark={marks[index]} />)}</pre>
         : <pre>{stage.text ?? ""}</pre>)}
     </section>
+  );
+}
+
+const shortDate = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "");
+
+function SubmoduleSideCard({ side, label, refName, info, checkedOut, recommended }: { side: Side; label: string; refName?: string | null; info: SubmoduleConflictSide | null; checkedOut: string | null; recommended: boolean }) {
+  return (
+    <section className={`ux-sm-side side-${side}${recommended ? " is-recommended" : ""}`}>
+      <header>
+        <i className="ux-side-dot" /><strong>{label}</strong><em className="ux-side-word">{SIDE_WORD[side]}</em>
+        {recommended && <span className="ux-sm-badge is-good">loses nothing</span>}
+        {info && checkedOut === info.oid && <span className="ux-sm-badge" title="The submodule has this commit checked out right now">checked out</span>}
+      </header>
+      {refName && <small className="ux-side-ref" title={refName}>{refName}</small>}
+      {!info ? <p className="ux-sm-missing">Deleted on this side</p> : (
+        <>
+          <code className="ux-sm-hash" title={info.oid}>{info.oid.slice(0, 10)}</code>
+          {info.present ? (
+            <>
+              <p className="ux-sm-subject" title={info.subject ?? ""}>{info.subject}</p>
+              <small className="ux-sm-meta">{info.author} · {shortDate(info.date)}</small>
+              {info.refs.length > 0 && (
+                <div className="ux-sm-refs">
+                  {info.refs.map((ref) => <span key={ref.name} className={`ux-sm-ref${ref.at ? " is-at" : ""}`} title={ref.at ? `${ref.name} points at this commit` : `${ref.name} contains this commit`}>{ref.at ? "" : "in "}{ref.name}</span>)}
+                </div>
+              )}
+            </>
+          ) : <p className="ux-sm-missing">Not in the submodule's checkout: fetch it to see what this commit is.</p>}
+        </>
+      )}
+    </section>
+  );
+}
+
+function SubmoduleConflictView({ detail, info, busy, onResolve, onFetch }: {
+  detail: ConflictFileDetail;
+  info: SubmoduleConflictInfo;
+  busy: boolean;
+  onResolve: (strategy: "current" | "incoming" | "working", checkout: boolean) => void;
+  onFetch: () => void;
+}) {
+  const [checkout, setCheckout] = useState(true);
+  const missing = [info.current, info.incoming].some((side) => side && !side.present);
+  const checkedSide = info.checkedOut === info.current?.oid ? "current" : info.checkedOut === info.incoming?.oid ? "incoming" : info.checkedOut === info.base?.oid ? "base" : null;
+  const list = (side: "current" | "incoming", items: Array<{ oid: string; subject: string }>, count: number) => (
+    <section className={`ux-sm-only side-${side}`}>
+      <header><i className="ux-side-dot" />Only in {side === "current" ? detail.labels.current : detail.labels.incoming} <em className="ux-side-word">{SIDE_WORD[side]}</em><b>{count}</b></header>
+      {items.length ? (
+        <ol>
+          {items.map((item) => <li key={item.oid}><code title={item.oid}>{item.oid.slice(0, 8)}</code><span title={item.subject}>{item.subject}</span></li>)}
+          {count > items.length && <li className="ux-sm-more">… and {count - items.length} more</li>}
+        </ol>
+      ) : <p>Nothing: every commit here is also on the other side.</p>}
+    </section>
+  );
+  return (
+    <div className="ux-sm-conflict">
+      <div className="ux-sm-sides">
+        <SubmoduleSideCard side="base" label={detail.labels.base} info={info.base} checkedOut={info.checkedOut} recommended={false} />
+        <SubmoduleSideCard side="current" label={detail.labels.current} refName={detail.labels.currentRef} info={info.current} checkedOut={info.checkedOut} recommended={info.relation === "current_ahead"} />
+        <SubmoduleSideCard side="incoming" label={detail.labels.incoming} refName={detail.labels.incomingRef} info={info.incoming} checkedOut={info.checkedOut} recommended={info.relation === "incoming_ahead"} />
+      </div>
+      <p className={`ux-sm-suggestion is-${info.relation}`}><Icon name={info.relation === "diverged" || info.relation === "unknown" ? "warning" : "check"} />{info.suggestion}</p>
+      {(info.relation === "diverged" || info.relation === "current_ahead" || info.relation === "incoming_ahead") && (
+        <div className="ux-sm-lists">
+          {list("current", info.currentOnly, info.currentOnlyCount)}
+          {list("incoming", info.incomingOnly, info.incomingOnlyCount)}
+        </div>
+      )}
+      <div className="ux-sm-actions">
+        <button type="button" className={`ux-button side-${"current"}${info.relation === "current_ahead" ? " is-recommended" : ""}`} disabled={busy || !detail.current} onClick={() => onResolve("current", checkout)}>
+          <i className="ux-side-dot" />Use yours{info.current ? ` · ${info.current.oid.slice(0, 8)}` : ""}
+        </button>
+        <button type="button" className={`ux-button side-incoming${info.relation === "incoming_ahead" ? " is-recommended" : ""}`} disabled={busy || !detail.incoming} onClick={() => onResolve("incoming", checkout)}>
+          <i className="ux-side-dot" />Use theirs{info.incoming ? ` · ${info.incoming.oid.slice(0, 8)}` : ""}
+        </button>
+        <button type="button" className="ux-button" disabled={busy || !info.checkedOut} title="Record the commit the submodule has checked out now (after merging inside it, for example)" onClick={() => onResolve("working", false)}>
+          Use checked-out{info.checkedOut ? ` · ${info.checkedOut.slice(0, 8)}` : ""}{checkedSide ? ` (${SIDE_WORD[checkedSide]})` : ""}
+        </button>
+        {missing && <button type="button" className="ux-button" disabled={busy} onClick={onFetch}>Fetch in submodule</button>}
+        <label className="ux-sm-check"><input type="checkbox" checked={checkout} onChange={(event) => setCheckout(event.target.checked)} /> Also check the chosen commit out in the submodule</label>
+      </div>
+    </div>
   );
 }
 
@@ -121,6 +221,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
   }, [repositoryPath, selectedPath]);
 
   const markerBlocks = useMemo(() => parseConflictBlocks(mergedText), [mergedText]);
+  const backdropRef = useRef<HTMLPreElement>(null);
   const [resultView, setResultView] = useState<"edit" | "preview">(() => (localStorage.getItem("chrono.merge.view") === "preview" ? "preview" : "edit"));
   const chooseResultView = (view: "edit" | "preview") => { setResultView(view); localStorage.setItem("chrono.merge.view", view); };
   // What each side changed against the base (issue #20).
@@ -142,6 +243,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
   }, [detail]);
   // Where every line of the result comes from.
   const resultLines = useMemo(() => splitLines(mergedText), [mergedText]);
+  const regions = useMemo(() => (resultView === "edit" ? markerRegions(resultLines) : []), [resultLines, resultView]);
   const origins = useMemo(() => (sides && resultView === "preview" ? resultOrigins(sides.base, sides.current, sides.incoming, resultLines) : null), [sides, resultLines, resultView]);
   const originCounts = useMemo(() => {
     const counts = new Map<Origin, number>();
@@ -158,12 +260,16 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     setMergedText((current) => replaceConflictBlock(current, index, choice));
   };
 
-  const resolve = async (request: ConflictResolutionRequest, label: string) => {
+  const resolve = async (request: ConflictResolutionRequest, label: string, checkoutSubmodule = false) => {
     if (!selectedPath || pending) return;
     setPending(label);
     setError(null);
     try {
       const result = await api.resolveConflict(repositoryPath, request);
+      if (checkoutSubmodule) {
+        const [outcome] = await api.submoduleBulk(repositoryPath, "update", [request.file]);
+        if (outcome && outcome.status === "failed") setError(`Recorded, but the submodule was not checked out: ${outcome.message}`);
+      }
       await loadConflicts(result.nextPath);
       await onRepositoryChanged();
     } catch (reason) {
@@ -176,6 +282,20 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
   const selectedCanEdit = textEditable && detail !== null;
   const hasCurrent = Boolean(detail?.current);
   const hasIncoming = Boolean(detail?.incoming);
+  const fetchSubmodule = async () => {
+    if (!detail || pending) return;
+    setPending("fetch");
+    setError(null);
+    try {
+      const [outcome] = await api.submoduleBulk(repositoryPath, "fetch", [detail.path]);
+      if (outcome?.status === "failed") setError(outcome.message);
+      setDetail(await api.conflictDetail(repositoryPath, detail.path));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setPending(null);
+    }
+  };
 
   if (error && !conflicts.length && !loading) {
     return (
@@ -229,18 +349,20 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
           </div>
           <div className="ux-conflict-toolbar-actions">
             <button
-              className="ux-button"
+              className="ux-button side-current"
               disabled={!detail || pending !== null}
+              title={detail?.labels.currentRef ?? undefined}
               onClick={() => void resolve({ file: detail!.path, strategy: "current" }, hasCurrent ? "current" : "delete-current")}
             >
-              {hasCurrent ? `Use ${detail?.labels.current || "current"}` : `Accept deletion (${detail?.labels.current || "current"})`}
+              <i className="ux-side-dot" />{hasCurrent ? `Use ${detail?.labels.current || "current"}` : `Accept deletion (${detail?.labels.current || "current"})`}
             </button>
             <button
-              className="ux-button"
+              className="ux-button side-incoming"
               disabled={!detail || pending !== null}
+              title={detail?.labels.incomingRef ?? undefined}
               onClick={() => void resolve({ file: detail!.path, strategy: "incoming" }, hasIncoming ? "incoming" : "delete-incoming")}
             >
-              {hasIncoming ? `Use ${detail?.labels.incoming || "incoming"}` : `Accept deletion (${detail?.labels.incoming || "incoming"})`}
+              <i className="ux-side-dot" />{hasIncoming ? `Use ${detail?.labels.incoming || "incoming"}` : `Accept deletion (${detail?.labels.incoming || "incoming"})`}
             </button>
           </div>
         </header>
@@ -249,13 +371,23 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
 
         {detail ? (
           <>
-            <div className="ux-conflict-stages">
-              <StagePreview label={detail.labels.base} stage={detail.base} marks={sides?.baseMarks} />
-              <StagePreview label={detail.labels.current} stage={detail.current} marks={sides?.currentMarks} changed={sides?.currentChanged} />
-              <StagePreview label={detail.labels.incoming} stage={detail.incoming} marks={sides?.incomingMarks} changed={sides?.incomingChanged} />
-            </div>
+            {detail.submodule ? (
+              <SubmoduleConflictView
+                detail={detail}
+                info={detail.submodule}
+                busy={pending !== null}
+                onResolve={(strategy, checkout) => void resolve({ file: detail.path, strategy }, strategy, checkout)}
+                onFetch={() => void fetchSubmodule()}
+              />
+            ) : (
+              <div className="ux-conflict-stages">
+                <StagePreview side="base" label={detail.labels.base} stage={detail.base} marks={sides?.baseMarks} />
+                <StagePreview side="current" label={detail.labels.current} refName={detail.labels.currentRef} stage={detail.current} marks={sides?.currentMarks} changed={sides?.currentChanged} />
+                <StagePreview side="incoming" label={detail.labels.incoming} refName={detail.labels.incomingRef} stage={detail.incoming} marks={sides?.incomingMarks} changed={sides?.incomingChanged} />
+              </div>
+            )}
 
-            <section className="ux-merge-result">
+            {!detail.submodule && <section className="ux-merge-result">
               <header>
                 <div>
                   <strong>Merged result</strong>
@@ -287,8 +419,8 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                   {markerBlocks.map((_, index) => (
                     <div key={`${detail.path}-block-${index}`}>
                       <strong>Conflict {index + 1}</strong>
-                      <button onClick={() => applyBlock(index, "current")}>Use {detail.labels.current}</button>
-                      <button onClick={() => applyBlock(index, "incoming")}>Use {detail.labels.incoming}</button>
+                      <button className="side-current" onClick={() => applyBlock(index, "current")}><i className="ux-side-dot" />Use {detail.labels.current}</button>
+                      <button className="side-incoming" onClick={() => applyBlock(index, "incoming")}><i className="ux-side-dot" />Use {detail.labels.incoming}</button>
                       <button onClick={() => applyBlock(index, "bothCurrent")}>Both · current first</button>
                       <button onClick={() => applyBlock(index, "bothIncoming")}>Both · incoming first</button>
                     </div>
@@ -313,7 +445,12 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                 </div>
               )}
               {selectedCanEdit && resultView === "preview" && origins ? null : selectedCanEdit ? (
+                <div className="ux-merge-editor">
+                <pre className="ux-merge-backdrop" aria-hidden="true" ref={backdropRef}>
+                  {resultLines.map((line, index) => { const region = regions[index]; return <div key={index} className={region ? (region === "marker" ? "is-marker" : `side-${region}`) : undefined}>{line || " "}</div>; })}
+                </pre>
                 <textarea
+                  onScroll={(event) => { if (backdropRef.current) { backdropRef.current.scrollTop = event.currentTarget.scrollTop; backdropRef.current.scrollLeft = event.currentTarget.scrollLeft; } }}
                   aria-label={`Merged result for ${detail.path}`}
                   value={mergedText}
                   spellCheck={false}
@@ -325,7 +462,8 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                     }
                   }}
                 />
-              ) : (
+                </div>
+              ) : detail.submodule ? null : (
                 <div className="ux-merge-special">
                   <Icon name={detail.current?.kind === "gitlink" || detail.incoming?.kind === "gitlink" ? "submodule" : "file"} />
                   <strong>{detail.workingBinary ? "Binary conflict" : detail.workingTruncated ? "Large file conflict" : "Special Git object conflict"}</strong>
@@ -333,7 +471,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                   <button className="ux-button" disabled={pending !== null} onClick={() => void resolve({ file: detail.path, strategy: "working" }, "working")}>Stage working copy & next</button>
                 </div>
               )}
-            </section>
+            </section>}
           </>
         ) : (
           <div className="ux-empty-state large"><Icon name="warning" /><strong>{loading ? "Loading conflict…" : "Select a conflict"}</strong></div>

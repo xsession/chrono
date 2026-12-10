@@ -1168,7 +1168,14 @@ html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid
 .pc-error { margin: 8px 0 0; color: var(--gk-red); font-size: 12.5px; }
 
 /* Fix detached HEADs dialog */
-.df-item { cursor: pointer; }
+.df-item { cursor: default; }
+.df-item > header { flex-wrap: wrap; }
+.df-ref { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--gk-border, #444); white-space: nowrap; }
+.df-ref.is-tag { color: var(--gk-yellow, #d7ba7d); border-color: color-mix(in srgb, var(--gk-yellow, #d7ba7d) 50%, transparent); }
+.df-choice { margin-left: auto; max-width: 340px; font: inherit; font-size: 12px; padding: 2px 4px; color: var(--gk-grey); background: var(--gk-bg-2, #1e1e1e); border: 1px solid var(--gk-border, #444); border-radius: 4px; }
+.df-choice.df-safe { color: var(--gk-teal); }
+.df-name { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--gk-grey); margin-top: 4px; }
+.df-name input { flex: 1; max-width: 320px; font: inherit; font-family: var(--gk-mono, monospace); padding: 2px 6px; background: var(--gk-bg-2, #1e1e1e); color: inherit; border: 1px solid var(--gk-border, #444); border-radius: 4px; }
 .df-item.is-blocked { cursor: default; opacity: .75; }
 .df-item > header input { margin: 0; }
 .df-item .pc-tag { color: var(--gk-grey); }
@@ -1178,3 +1185,8 @@ html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid
 .sm-detached-button b { color: var(--gk-orange); margin-right: 4px; }
 .gk-section-add.sm-detached-button { width: auto; display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; white-space: nowrap; font-size: 11px; color: var(--gk-orange); }
 .gk-section-add.sm-detached-button b { margin: 0; }
+.live-output-time { color: var(--gk-grey); font-variant-numeric: tabular-nums; font-size: 10.5px; }
+.live-output-progress { display: grid; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--gk-line); background: #191c22; }
+.live-output-progress small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #cfd5de; font-size: 11px; }
+.live-output-bar { height: 4px; border-radius: 2px; background: #2a2e36; overflow: hidden; }
+.live-output-bar i { display: block; height: 100%; background: var(--gk-teal, #39c5bb); transition: width .2s ease; }

@@ -130,6 +130,8 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
   const switchMode = (next: Mode) => { setMode(next); localStorage.setItem(MODE_KEY, next); };
 
   const load = useCallback(async () => {
+    const known = api.known.submoduleTree(repositoryPath);
+    if (known) setTree(known);
     setLoading(true);
     try {
       const next = await api.submoduleTree(repositoryPath);

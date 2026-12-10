@@ -5,7 +5,7 @@ import { api } from "./api";
 // progress). Callers wrap a request with `withLiveOutput`; the request gets
 // a stream id and the console polls `stream_read` until it finishes.
 
-type Session = { id: string; label: string; text: string; state: "running" | "ok" | "failed"; shown: boolean };
+type Session = { id: string; label: string; text: string; state: "running" | "ok" | "failed"; shown: boolean; started: number };
 type Listener = (sessions: Session[]) => void;
 
 let sessions: Session[] = [];
@@ -31,7 +31,7 @@ export function renderTerminalText(raw: string): string {
 
 export async function withLiveOutput<T>(label: string, run: (streamId: string) => Promise<T>): Promise<T> {
   const id = newId();
-  sessions = [...sessions, { id, label, text: "", state: "running", shown: false }];
+  sessions = [...sessions, { id, label, text: "", state: "running", shown: false, started: Date.now() }];
   emit();
   let offset = 0;
   let finished = false;
@@ -78,16 +78,41 @@ export function LiveOutputHost() {
   );
 }
 
+/** The last "[done/total] …" line of the output (submodule batches). */
+export function progressOf(text: string): { done: number; total: number; line: string } | null {
+  const matches = [...text.matchAll(/^\[(\d+)\/(\d+)\]\s*(.*)$/gm)];
+  const last = matches[matches.length - 1];
+  return last ? { done: Number(last[1]), total: Number(last[2]), line: last[3] } : null;
+}
+
+const elapsedText = (ms: number) => { const seconds = Math.floor(ms / 1000); return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`; };
+
 function LiveOutputCard({ session }: { session: Session }) {
   const preRef = useRef<HTMLPreElement | null>(null);
+  const [now, setNow] = useState(Date.now());
   useEffect(() => { const pre = preRef.current; if (pre) pre.scrollTop = pre.scrollHeight; }, [session.text]);
+  useEffect(() => {
+    if (session.state !== "running") return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [session.state]);
+  const rendered = renderTerminalText(session.text);
+  const progress = progressOf(rendered);
+  const lastLine = rendered.trimEnd().split("\n").pop()?.trim() ?? "";
   return (
     <section className={`live-output is-${session.state}`} role="status" aria-label={`${session.label}: ${session.state}`}>
       <header>
         <span>{session.state === "running" ? <i className="ux-spinner" /> : session.state === "ok" ? "✓" : "✕"}</span>
         <strong>{session.label}</strong>
+        {session.state === "running" && <small className="live-output-time">{elapsedText(now - session.started)}</small>}
         <button type="button" className="ux-icon-button" aria-label="Close output" onClick={() => remove(session.id)}>✕</button>
       </header>
+      {session.state === "running" && (progress || lastLine) && (
+        <div className="live-output-progress">
+          {progress && <div className="live-output-bar" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}><i style={{ width: `${Math.round((progress.done / Math.max(1, progress.total)) * 100)}%` }} /></div>}
+          <small title={lastLine}>{progress ? `${progress.done} of ${progress.total} submodules · ` : ""}{lastLine.replace(/^\[\d+\/\d+\]\s*/, "")}</small>
+        </div>
+      )}
       <pre ref={preRef}>{renderTerminalText(session.text) || (session.state === "running" ? "Waiting for output…" : "(no output)")}</pre>
     </section>
   );

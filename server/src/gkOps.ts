@@ -15,7 +15,7 @@ import { workspacesFile } from "./workspaces.ts";
 import { commitSubmodules, submodulesOf } from "./nestedCommit.ts";
 import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
 import { diffRevisions, type RevisionDiff } from "./repo.ts";
-import { aroundSubmoduleUpdate, attachDetachedSubmodules, initializedSubmodules, keepDetachedWork, pushFailureHint, submoduleBulk, unpublishedDetached } from "./submodules.ts";
+import { aroundSubmoduleUpdate, attachDetachedSubmodules, detachedPlan, fixDetached, initializedSubmodules, keepDetachedWork, pushFailureHint, submoduleBulk, unpublishedDetached } from "./submodules.ts";
 
 /** Run with live output when a stream id is supplied; throws like `checked`. */
 async function streamed(root: string, args: string[], streamId: string | null | undefined): Promise<CommandResult> {
@@ -358,7 +358,13 @@ async function pullKeepingSubmodules(inputPath: string, streamId: string | null)
 export async function pull(inputPath: string, mode: PullMode, streamId: string | null = null, recurseSubmodules = false): Promise<CommandResult> {
   if (mode === "keep-submodules") return pullKeepingSubmodules(inputPath, streamId);
   const progress = streamId ? ["--progress"] : [];
-  const recurse = recurseSubmodules ? ["--recurse-submodules"] : [];
+  // Not `git pull --recurse-submodules`: with a rebase it refuses outright
+  // when a submodule has commits its parent does not record yet ("cannot
+  // rebase with locally recorded submodule modifications"), and it moves the
+  // submodules itself. The parent is pulled alone (git still fetches the
+  // submodule commits it needs, on demand); the update step below then
+  // checks them out, and aroundSubmoduleUpdate puts the branches back.
+  const recurse: string[] = [];
   const update = ["submodule", "update", "--init", "--recursive", ...progress];
   let args: string[];
   switch (mode) {
@@ -372,7 +378,8 @@ export async function pull(inputPath: string, mode: PullMode, streamId: string |
   // `submodule update` detaches every submodule it moves: commits on a
   // detached HEAD that nothing else holds are kept on a branch first, and
   // afterwards checkouts sitting on a branch tip go back on that branch.
-  return aroundSubmoduleUpdate(inputPath, [], true, () => streamedSteps(inputPath, [args, update], streamId));
+  const log = streamId ? (text: string) => appendStream(streamId, `${text}\n`) : undefined;
+  return aroundSubmoduleUpdate(inputPath, [], true, () => streamedSteps(inputPath, [args, update], streamId), log);
 }
 
 /** Initializes and updates every submodule recursively (`git submodule update
@@ -383,7 +390,7 @@ export async function updateSubmodules(inputPath: string, options: { remote?: bo
   return aroundSubmoduleUpdate(root, [], Boolean(options.remote), () => streamedSteps(root, [
     ["submodule", "sync", "--recursive"],
     ["submodule", "update", "--init", "--recursive", ...(options.remote ? ["--remote"] : []), ...progress],
-  ], options.streamId));
+  ], options.streamId), options.streamId ? (text: string) => appendStream(options.streamId!, `${text}\n`) : undefined);
 }
 
 export interface PushOptions {
@@ -467,20 +474,34 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   try {
     // Detached submodules sitting on a branch tip go on that branch first, so
     // they are pushed with it instead of skipped (or blocking the push).
+    log("Looking for submodules on a detached HEAD…");
     const attached = await attachDetachedSubmodules(root).catch(() => [] as string[]);
     if (attached.length) {
       log(`Put ${attached.length} detached submodule(s) on their branch`);
       for (const line of attached) log(`  ${line}`);
     }
+    // The rest: the safe fixes of Fix detached HEADs (switch to, create or
+    // fast-forward a branch; nothing is checked out differently), so their
+    // commits are pushed with a branch instead of blocking the push.
+    const plan = (await detachedPlan(root).catch(() => [])).filter((item) => item.recommended && ["switch", "create", "fast_forward"].includes(item.action));
+    if (plan.length) {
+      log(`Putting ${plan.length} more detached submodule(s) on a branch`);
+      for (const result of await fixDetached(root, plan).catch(() => [])) log(`  ${result.path}: ${result.status === "ok" ? "" : `${result.status}, `}${result.message}`);
+    }
     const stranded = await unpublishedDetached(root);
-    if (stranded.length) throw new AppError("command", `${stranded.join(", ")} ${stranded.length === 1 ? "has" : "have"} a detached commit that is on no remote; the parent would point at a commit nobody can fetch. Put ${stranded.length === 1 ? "it" : "them"} on a branch (Submodules → Attach to branch, or create a branch there), then push again. Nothing was pushed.`);
+    if (stranded.length) throw new AppError("command", `${stranded.join(", ")} ${stranded.length === 1 ? "has" : "have"} a detached commit that is on no remote and no branch Chrono could safely use; the parent would point at a commit nobody can fetch. Open Submodules → Fix detached HEADs to put ${stranded.length === 1 ? "it" : "them"} on a branch, then push again. Nothing was pushed.`);
     const paths = await initializedSubmodules(root);
     if (paths.length) {
       log(`Pushing ${paths.length} submodule(s), nested ones first`);
-      const results = await submoduleBulk(root, "push", paths);
-      for (const result of results) log(`  ${result.path}: ${result.status === "ok" ? "" : `${result.status}, `}${result.message}`);
+      const started = Date.now();
+      const results = await submoduleBulk(root, "push", paths, (result, done, total) => {
+        log(`[${done}/${total}] ${result.path}: ${result.status === "ok" ? "" : `${result.status}, `}${result.message}`);
+      });
+      const count = (status: string) => results.filter((result) => result.status === status).length;
+      log(`Submodules done in ${((Date.now() - started) / 1000).toFixed(1)} s: ${count("ok")} pushed, ${count("skipped")} had nothing to push, ${count("failed")} failed`);
       failed = results.filter((result) => result.status === "failed");
     }
+    log("Pushing the parent…");
   } catch (error) {
     if (options.streamId) { log(String((error as Error).message ?? error)); finishStream(options.streamId, 1); }
     throw error;

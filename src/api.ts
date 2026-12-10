@@ -299,7 +299,18 @@ const OTHER_READS = new Set([
   "hosting_connection_test", "gh_account", "gh_repos", "gh_ssh_keys", "gh_token_page", "update_check", "update_diff",
   "ai_network_models", "ai_test",
 ]);
+// Two stamps per repository: `stamps` moves on every change, `gitStamps` only
+// when HEAD, refs, config or an operation changed (or on a write). Routes that
+// read the working tree are remembered under the first; the rest (graph,
+// branches, refs, commits) under the second, so an edit in an editor (or a
+// build writing files) does not throw away the graph of a big repository.
 const stamps = new Map<string, number>();
+const gitStamps = new Map<string, number>();
+const WORKTREE_ROUTES = new Set(["repository_status", "repository_summary", "submodule_tree", "worktree_summaries"]);
+// The last answer to every remembered question, whatever its stamp: what a
+// panel shows at once when its tab comes back, while the fresh answer loads.
+const lastSeen = new Map<string, unknown>();
+const LAST_SEEN_MAX = 600;
 const vouched = new Set<string>();
 const remembered = new Map<string, Map<string, { stamp: number; value: unknown }>>();
 const asking = new Map<string, { stamp: number; promise: Promise<unknown> }>();
@@ -310,17 +321,24 @@ const inside = (inner: string, outer: string) => inner.startsWith(outer) && /^[\
 
 /** Something may have changed in `path`: forget what was read from it, and
  *  from the repositories around or inside it (a superproject, a submodule). */
-export function touchRepository(path: string): void {
+export function touchRepository(path: string, gitChanged = true): void {
   if (!path) return;
   if (!stamps.has(path)) stamps.set(path, 0);
   for (const [known, stamp] of stamps) {
     if (known !== path && !inside(known, path) && !inside(path, known)) continue;
     stamps.set(known, stamp + 1);
-    remembered.delete(known);
+    if (gitChanged) gitStamps.set(known, (gitStamps.get(known) ?? 0) + 1);
   }
 }
 
+/** The last answer this route gave for these arguments, however old (or undefined). */
+export function lastKnown<T>(command: string, payload: Record<string, unknown>): T | undefined {
+  return lastSeen.get(`${command}\n${JSON.stringify(payload)}`) as T | undefined;
+}
+
 export const repositoryStamp = (path: string): number => stamps.get(path) ?? 0;
+/** Moves only when HEAD, refs or the operation state changed (or on a write). */
+export const repositoryGitStamp = (path: string): number => gitStamps.get(path) ?? 0;
 /** True while the server watches `path` by file events, so an unchanged stamp means an unchanged repository. */
 export const repositoryVouched = (path: string): boolean => vouched.has(path);
 
@@ -328,7 +346,8 @@ async function invoke<T>(command: string, payload: Record<string, unknown> = {},
   const repo = typeof payload.path === "string" ? payload.path : "";
   if (repo && REMEMBERED_ROUTES.has(command)) {
     if (!stamps.has(repo)) stamps.set(repo, 0);
-    const stamp = stamps.get(repo)!;
+    const kind = WORKTREE_ROUTES.has(command) ? stamps : gitStamps;
+    const stamp = kind.get(repo) ?? 0;
     const key = `${command}\n${JSON.stringify(payload)}`;
     const kept = remembered.get(repo)?.get(key);
     if (kept && kept.stamp === stamp && vouched.has(repo)) { requestCounts.remembered += 1; return kept.value as T; }
@@ -336,12 +355,15 @@ async function invoke<T>(command: string, payload: Record<string, unknown> = {},
     const running = asking.get(key);
     if (running && running.stamp === stamp) return running.promise as Promise<T>;
     const promise: Promise<T> = send<T>(command, payload).then((value) => {
-      if (vouched.has(repo) && stamps.get(repo) === stamp) {
+      if (vouched.has(repo) && (kind.get(repo) ?? 0) === stamp) {
         let map = remembered.get(repo);
         if (!map) { map = new Map(); remembered.set(repo, map); }
-        if (map.size >= 64) map.clear();
+        if (map.size >= 256) map.clear();
         map.set(key, { stamp, value });
       }
+      lastSeen.delete(key);
+      lastSeen.set(key, value);
+      if (lastSeen.size > LAST_SEEN_MAX) lastSeen.delete(lastSeen.keys().next().value as string);
       return value;
     }).finally(() => { if (asking.get(key)?.promise === promise) asking.delete(key); });
     asking.set(key, { stamp, promise });
@@ -379,7 +401,7 @@ export function watchRepositories(paths: string[], active: string): void {
     controller.abort();
     watching.delete(path);
     vouched.delete(path);
-    if (!paths.includes(path)) { stamps.delete(path); remembered.delete(path); }
+    if (!paths.includes(path)) { stamps.delete(path); gitStamps.delete(path); remembered.delete(path); }
   }
   for (const path of paths) if (path && !watching.has(path)) startWatching(path);
 }
@@ -403,7 +425,7 @@ function startWatching(path: string): void {
         seen = change.version;
         seenGit = change.gitVersion;
         const reliable = change.mode === "events";
-        if (moved || reliable !== vouched.has(path)) touchRepository(path);
+        if (moved || reliable !== vouched.has(path)) touchRepository(path, gitChanged || reliable !== vouched.has(path));
         if (reliable) vouched.add(path); else vouched.delete(path);
         if (moved) for (const listener of [...changeListeners]) listener(path, gitChanged);
         // A repository the server can only poll costs a status scan per
@@ -705,6 +727,15 @@ export const api = {
   createAgentWorktree: (path: string, name: string, base: string, location: string | null = null) => invoke<{ path: string; branch: string }>("agent_worktree_create", { path, name, base, location }),
   removeAgentWorktree: (path: string, worktree: string, deleteBranch: boolean, force = false) => invoke<string>("agent_worktree_remove", { path, worktree, deleteBranch, force }),
   gitflowConfig: (path: string) => invoke<GitflowConfig>("gitflow_config", { path }),
+  /** What these reads last answered for `path` (shown at once on a tab switch). */
+  known: {
+    submoduleTree: (path: string) => lastKnown<SubmoduleTree>("submodule_tree", { path }),
+    refGroups: (path: string) => lastKnown<RefGroups>("reference_groups", { path }),
+    remotes: (path: string) => lastKnown<RemoteRecord[]>("repository_remotes", { path }),
+    stackParents: (path: string) => lastKnown<Record<string, string>>("stack_parents", { path }),
+    gitflowConfig: (path: string) => lastKnown<GitflowConfig>("gitflow_config", { path }),
+    forkTree: (path: string) => lastKnown<ForkStatus[]>("fork_tree", { path }),
+  },
   gitflowInit: (path: string, config: Partial<GitflowConfig>) => invoke<string>("gitflow_init", { path, config }),
   gitflowStart: (path: string, type: FlowType, name: string, base: string | null = null) => invoke<string>("gitflow_start", { path, type, name, base }),
   gitflowFinish: (path: string, type: FlowType, name: string, tagMessage: string | null = null, keepBranch = false) => invoke<string>("gitflow_finish", { path, type, name, tagMessage, keepBranch }),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { abandonRepositoryReads, api, getApiConnection, isAbandoned, onRepositoryChange, repositoryStamp, repositoryVouched, saveApiConnection, touchRepository, watchRepositories } from "./api";
+import { abandonRepositoryReads, api, getApiConnection, isAbandoned, onRepositoryChange, repositoryGitStamp, repositoryStamp, repositoryVouched, saveApiConnection, touchRepository, watchRepositories } from "./api";
 import { Capacitor } from "@capacitor/core";
 import type { SubmodulePushIssue, BranchRecord, CommitRecord, FileChange, ForkStatus, RepositoryOperationAction, RepositoryOperationState, RepositorySummary, Workspace } from "./types";
 import { HISTORY_PAGE_SIZE, addHistoryPage, summarizeHistoryWindow, type HistorySegment } from "./historyWindow";
@@ -190,6 +190,8 @@ export default function App() {
   // The repository's stamp (api.ts) its tab's data was loaded under: a tab
   // whose stamp did not move since is shown from its snapshot with no reload.
   const loadedStampRef = useRef(new Map<string, number>());
+  // The same for the git stamp: while it holds, only working-tree data moved.
+  const loadedGitStampRef = useRef(new Map<string, number>());
   const [revalidating, setRevalidating] = useState(false);
   // A repository being opened with nothing to show yet (no cached snapshot).
   const [opening, setOpening] = useState<{ path: string; since: number } | null>(null);
@@ -216,6 +218,7 @@ export default function App() {
     // the user) must reach git: nothing remembered is good enough.
     if (!switching) touchRepository(repositoryPath);
     const stamp = repositoryStamp(repositoryPath);
+    const gitStamp = repositoryGitStamp(repositoryPath);
     const snapshot = switching ? snapshotsRef.current.get(repositoryPath) : undefined;
     const unchanged = Boolean(snapshot) && repositoryVouched(repositoryPath) && loadedStampRef.current.get(repositoryPath) === stamp;
     if (snapshot) {
@@ -249,6 +252,7 @@ export default function App() {
       ]);
       if (requestId !== historyRequestRef.current) return;
       loadedStampRef.current.set(repositoryPath, stamp);
+      loadedGitStampRef.current.set(repositoryPath, gitStamp);
       setPath(repositoryPath);
       setSummary(nextSummary);
       setHistorySegments([{ offset: 0, page: nextHistory }]);
@@ -293,14 +297,16 @@ export default function App() {
       if (live.busy) return; // the running action refreshes when it finishes
       if (gitChanged && live.atTop) { await live.refresh(target); setLiveTick((value) => value + 1); return; }
       const stamp = repositoryStamp(target);
+      const gitStamp = repositoryGitStamp(target);
       const [nextChanges, nextSummary, nextBranches] = await Promise.all([
         api.status(target),
-        gitChanged ? api.summary(target) : Promise.resolve(null),
+        api.summary(target),
         gitChanged ? api.branches(target) : Promise.resolve(null),
       ]);
       if (stopped) return;
-      // Only the status moved and it is loaded again: the tab is current.
-      if (!gitChanged && loadedStampRef.current.get(target) === stamp - 1) loadedStampRef.current.set(target, stamp);
+      // Only the working tree moved and it is loaded again: the tab is current
+      // (as of `stamp`; a change that arrived meanwhile queues the next update).
+      if (!gitChanged && loadedGitStampRef.current.get(target) === gitStamp && repositoryGitStamp(target) === gitStamp) loadedStampRef.current.set(target, stamp);
       setChanges(nextChanges);
       if (nextSummary) setSummary(nextSummary);
       if (nextBranches) setBranches(nextBranches);
@@ -381,6 +387,8 @@ export default function App() {
   useEffect(() => {
     if (!path) { setForkTreeState([]); return; }
     let cancelled = false;
+    const known = api.known.forkTree(path);
+    if (known) setForkTreeState(known);
     api.forkTree(path).then((tree) => { if (!cancelled) setForkTreeState(tree); }).catch(() => { if (!cancelled) setForkTreeState([]); });
     return () => { cancelled = true; };
   }, [path, refreshKey]);
@@ -392,6 +400,8 @@ export default function App() {
   useEffect(() => {
     if (!path) { setRemoteNames(null); return; }
     let cancelled = false;
+    const knownRemotes = api.known.remotes(path);
+    if (knownRemotes) setRemoteNames(knownRemotes.map((remote) => remote.name));
     api.remotes(path).then((list) => { if (!cancelled) setRemoteNames(list.map((remote) => remote.name)); }).catch(() => { if (!cancelled) setRemoteNames(null); });
     return () => { cancelled = true; };
   }, [path, refreshKey]);

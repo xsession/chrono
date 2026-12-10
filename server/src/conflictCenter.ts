@@ -5,7 +5,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { AppError, invalidError } from "./lib/errors.ts";
-import { checkedStdout, runGitRaw } from "./lib/git.ts";
+import { checkedStdout, runGit, runGitRaw } from "./lib/git.ts";
 import { repositoryOperationState } from "./operationState.ts";
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
@@ -35,6 +35,36 @@ export interface ConflictLabels {
   base: string;
   current: string;
   incoming: string;
+  /** What each side really is: a branch name, or a commit with its subject. */
+  currentRef?: string | null;
+  incomingRef?: string | null;
+}
+
+/** One side of a submodule conflict, as the submodule itself knows it. */
+export interface SubmoduleConflictSide {
+  oid: string;
+  /** The commit exists in the submodule's checkout (else: fetch it). */
+  present: boolean;
+  subject: string | null;
+  author: string | null;
+  date: string | null;
+  /** Branches and tags pointing at it (`at`), else the first ones containing it. */
+  refs: Array<{ name: string; at: boolean }>;
+}
+
+export interface SubmoduleConflictInfo {
+  /** What the submodule has checked out right now. */
+  checkedOut: string | null;
+  base: SubmoduleConflictSide | null;
+  current: SubmoduleConflictSide | null;
+  incoming: SubmoduleConflictSide | null;
+  /** current_ahead: yours contains theirs; incoming_ahead: theirs contains yours. */
+  relation: "same" | "current_ahead" | "incoming_ahead" | "diverged" | "unknown";
+  currentOnly: Array<{ oid: string; subject: string }>;
+  incomingOnly: Array<{ oid: string; subject: string }>;
+  currentOnlyCount: number;
+  incomingOnlyCount: number;
+  suggestion: string;
 }
 
 export interface ConflictFileSummary {
@@ -59,6 +89,8 @@ export interface ConflictFileDetail {
   workingBinary: boolean;
   workingTruncated: boolean;
   workingSize: number;
+  /** Set when the conflicted path is a submodule. */
+  submodule?: SubmoduleConflictInfo | null;
 }
 
 export type ConflictKind =
@@ -192,7 +224,64 @@ async function labels(inputPath: string): Promise<ConflictLabels> {
           : operation === "merge"
             ? ["Current branch", "Incoming branch"]
             : ["Current version", "Incoming version"];
-  return { base: "Base", current, incoming };
+  const refs = await sideRefs(inputPath, operation).catch(() => ({ currentRef: null, incomingRef: null }));
+  return { base: "Base", current, incoming, ...refs };
+}
+
+async function sideRefs(inputPath: string, operation: string | null): Promise<{ currentRef: string | null; incomingRef: string | null }> {
+  const git = async (args: string[]) => { const out = await runGit(inputPath, args); return out.code === 0 ? out.stdout.trim() : ""; };
+  const describe = async (rev: string) => {
+    const sha = await git(["rev-parse", "-q", "--verify", `${rev}^{commit}`]);
+    if (!sha) return null;
+    const name = await git(["name-rev", "--name-only", "--no-undefined", "--exclude=refs/tags/*", sha]);
+    const subject = await git(["log", "-1", "--format=%s", sha]);
+    return `${name && name !== "undefined" ? `${name} · ` : ""}${sha.slice(0, 8)} ${subject}`.trim();
+  };
+  const branch = (await git(["symbolic-ref", "-q", "--short", "HEAD"])) || null;
+  if (operation === "rebase") {
+    const headName = await git(["rev-parse", "--git-path", "rebase-merge/head-name"]).then((file) => (file ? fs.readFile(path.resolve(inputPath, file), "utf8") : "")).catch(() => "");
+    const rebased = headName.trim().replace(/^refs\/heads\//, "");
+    const replayed = await describe("REBASE_HEAD");
+    return { currentRef: await describe("HEAD"), incomingRef: replayed ? `${replayed}${rebased ? ` (from ${rebased})` : ""}` : rebased || null };
+  }
+  const incoming = operation === "merge" ? await describe("MERGE_HEAD") : operation === "cherryPick" ? await describe("CHERRY_PICK_HEAD") : operation === "revert" ? await describe("REVERT_HEAD") : null;
+  return { currentRef: branch ?? (await describe("HEAD")), incomingRef: incoming };
+}
+
+/** What the submodule at `relative` knows about the three recorded commits. */
+async function submoduleConflictInfo(root: string, relative: string, oids: { base: string | null; current: string | null; incoming: string | null }): Promise<SubmoduleConflictInfo> {
+  const dir = path.join(root, relative);
+  const checkout = await runGit(dir, ["rev-parse", "--show-toplevel"]);
+  const usable = checkout.code === 0 && path.resolve(checkout.stdout.trim()) === path.resolve(dir);
+  const git = async (args: string[]) => { if (!usable) return null; const out = await runGit(dir, args); return out.code === 0 ? out.stdout : null; };
+  const side = async (oid: string | null): Promise<SubmoduleConflictSide | null> => {
+    if (!oid) return null;
+    const meta = await git(["log", "-1", "--format=%s%x00%an%x00%cI", `${oid}^{commit}`, "--"]);
+    if (meta === null) return { oid, present: false, subject: null, author: null, date: null, refs: [] };
+    const [subject, author, date] = meta.trim().split("\0");
+    const lines = (out: string | null) => (out ?? "").split("\n").map((line) => line.trim()).filter((line) => line && !line.endsWith("/HEAD"));
+    let refs = lines(await git(["for-each-ref", `--points-at=${oid}`, "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"])).map((name) => ({ name, at: true }));
+    if (!refs.length) refs = lines(await git(["for-each-ref", "--count=4", `--contains=${oid}`, "--format=%(refname:short)", "refs/heads", "refs/remotes"])).map((name) => ({ name, at: false }));
+    return { oid, present: true, subject: subject ?? null, author: author ?? null, date: date ?? null, refs };
+  };
+  const [base, current, incoming, head] = await Promise.all([side(oids.base), side(oids.current), side(oids.incoming), git(["rev-parse", "HEAD"])]);
+  const info: SubmoduleConflictInfo = { checkedOut: head?.trim() || null, base, current, incoming, relation: "unknown", currentOnly: [], incomingOnly: [], currentOnlyCount: 0, incomingOnlyCount: 0, suggestion: "" };
+  if (!usable) { info.suggestion = "The submodule is not checked out here, so its commits cannot be compared: initialize it (Submodules → Update) to see them."; return info; }
+  if (!current?.present || !incoming?.present) {
+    const missing = [!current?.present && current ? "yours" : null, !incoming?.present && incoming ? "theirs" : null].filter(Boolean).join(" and ");
+    info.suggestion = missing ? `The submodule lacks the commit of ${missing}: fetch inside the submodule to compare them.` : "Deleted on one side: keep the submodule, or accept the deletion.";
+    return info;
+  }
+  if (current.oid === incoming.oid) { info.relation = "same"; info.suggestion = "Both sides record the same commit."; return info; }
+  const list = async (range: string[]) => ((await git(["log", "-n", "12", "--format=%H%x00%s", ...range, "--"])) ?? "").split("\n").filter(Boolean).map((line) => { const [oid, subject] = line.split("\0"); return { oid, subject: subject ?? "" }; });
+  const counts = (await git(["rev-list", "--left-right", "--count", `${current.oid}...${incoming.oid}`]))?.trim().split(/\s+/).map(Number) ?? [0, 0];
+  [info.currentOnlyCount, info.incomingOnlyCount] = [counts[0] || 0, counts[1] || 0];
+  [info.currentOnly, info.incomingOnly] = await Promise.all([list([current.oid, `^${incoming.oid}`]), list([incoming.oid, `^${current.oid}`])]);
+  const n = (count: number) => `${count} commit${count === 1 ? "" : "s"}`;
+  if (!info.currentOnlyCount) { info.relation = "incoming_ahead"; info.suggestion = `Theirs is ${n(info.incomingOnlyCount)} ahead of yours and contains all of it: taking theirs loses nothing.`; }
+  else if (!info.incomingOnlyCount) { info.relation = "current_ahead"; info.suggestion = `Yours is ${n(info.currentOnlyCount)} ahead of theirs and contains all of it: keeping yours loses nothing.`; }
+  else { info.relation = "diverged"; info.suggestion = `Both sides have commits the other lacks (yours ${info.currentOnlyCount}, theirs ${info.incomingOnlyCount}). Taking one side drops the other's commits from this record: merge them inside the submodule, then stage what it has checked out.`; }
+  return info;
 }
 
 // Mirrors Rust `safe_working_target`: canonicalize an existing ancestor and
@@ -297,9 +386,14 @@ export async function conflictDetail(inputPath: string, relative: string): Promi
     entries.current ? stageDetail(inputPath, entries.current) : Promise.resolve(null),
     entries.incoming ? stageDetail(inputPath, entries.incoming) : Promise.resolve(null),
   ]);
+  const gitlink = [base, current, incoming].some((stage) => stage?.kind === "gitlink");
+  const submodule = gitlink
+    ? await submoduleConflictInfo(root, relative, { base: base?.kind === "gitlink" ? base.oid : null, current: current?.kind === "gitlink" ? current.oid : null, incoming: incoming?.kind === "gitlink" ? incoming.oid : null }).catch(() => null)
+    : null;
   return {
     path: relative,
     kind: conflictKind(entries),
+    submodule,
     labels: await labels(inputPath),
     base,
     current,

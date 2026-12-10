@@ -737,10 +737,71 @@ export async function keepDetachedWork(inputPath: string, scope: string[] = [], 
 /** Runs something that updates submodule checkouts: detached work is kept on
  *  a branch first, and afterwards checkouts sitting on a branch tip go back
  *  on that branch. Both are reported in the output. */
-export async function aroundSubmoduleUpdate<T extends { stdout: string }>(inputPath: string, scope: string[], always: boolean, run: () => Promise<T>): Promise<T> {
+export async function aroundSubmoduleUpdate<T extends { stdout: string }>(inputPath: string, scope: string[], always: boolean, run: () => Promise<T>, log?: (text: string) => void): Promise<T> {
+  log?.("Checking submodules for work on detached HEADs…");
   const kept = await keepDetachedWork(inputPath, scope, always).catch(() => [] as string[]);
-  const result = await withAttachedSubmodules(inputPath, await run(), scope);
-  return kept.length ? { ...result, stdout: `${kept.join("\n")}\n${result.stdout}` } : result;
+  for (const line of kept) log?.(`  kept: ${line}`);
+  // A pull (or update --remote) moves checkouts the user was working in: the
+  // branch each was on is put back afterwards where nothing is lost.
+  const before = always ? await branchesOfSubmodules(inputPath, scope).catch(() => new Map<string, { branch: string; sha: string }>()) : null;
+  const ran = await run();
+  if (before?.size) log?.(`Putting ${before.size} submodule(s) back on the branches they were on…`);
+  const restored = before?.size ? await restoreSubmoduleBranches(inputPath, before, log).catch(() => [] as string[]) : [];
+  log?.("Re-attaching the other detached submodules…");
+  const result = await withAttachedSubmodules(inputPath, ran, scope);
+  const notes = [...kept, ...restored];
+  return notes.length ? { ...result, stdout: `${notes.join("\n")}\n${result.stdout}` } : result;
+}
+
+/** The branch every checked-out submodule (within `scope`) is on, and its tip. */
+export async function branchesOfSubmodules(inputPath: string, scope: string[] = []): Promise<Map<string, { branch: string; sha: string }>> {
+  const root = await repositoryRoot(inputPath);
+  const inScope = inScopeOf(scope);
+  const found = new Map<string, { branch: string; sha: string }>();
+  await pool((await walkGitlinks(root)).filter((link) => link.head && inScope(link.path)), 6, async (link) => {
+    const branch = await runGit(path.join(root, link.path), ["symbolic-ref", "-q", "--short", "HEAD"]);
+    if (branch.code === 0 && branch.stdout.trim()) found.set(link.path, { branch: branch.stdout.trim(), sha: link.head! });
+  });
+  return found;
+}
+
+/** After `submodule update`: a submodule left detached that was on branch B
+ *  before goes back on B when nothing is lost — B at the new commit (switch),
+ *  B behind it (fast-forward B), or B ahead of it (B has commits the parent
+ *  does not record yet: back to B, the parent shows the submodule as moved).
+ *  Diverged ones stay detached and are reported. Shallow ones first. */
+export async function restoreSubmoduleBranches(inputPath: string, before: Map<string, { branch: string; sha: string }>, log?: (text: string) => void): Promise<string[]> {
+  const root = await repositoryRoot(inputPath);
+  const notes: string[] = [];
+  const paths = [...before.keys()].sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+  for (const relative of paths) {
+    const { branch } = before.get(relative)!;
+    const absolute = path.join(root, relative);
+    const note = (text: string) => { notes.push(`${relative}: ${text}`); log?.(`  ${relative}: ${text}`); };
+    try {
+      if ((await runGit(absolute, ["symbolic-ref", "-q", "HEAD"])).code === 0) continue;
+      const head = (await runGit(absolute, ["rev-parse", "HEAD"])).stdout.trim();
+      const tip = (await runGit(absolute, ["rev-parse", "-q", "--verify", `refs/heads/${branch}`])).stdout.trim();
+      if (!head || !tip) continue;
+      const ancestor = async (older: string, newer: string) => (await runGit(absolute, ["merge-base", "--is-ancestor", older, newer])).code === 0;
+      if (tip === head) { await checkedStdout(absolute, ["switch", "--quiet", branch]); note(`back on ${branch}`); }
+      else if (await ancestor(tip, head)) {
+        await checkedStdout(absolute, ["branch", "-f", branch, head]);
+        await checkedStdout(absolute, ["switch", "--quiet", branch]);
+        note(`fast-forwarded ${branch} to ${head.slice(0, 8)} and back on it`);
+      } else if (await ancestor(head, tip)) {
+        const ahead = Number((await runGit(absolute, ["rev-list", "--count", `${head}..${tip}`])).stdout.trim()) || 0;
+        const switched = await runGit(absolute, ["switch", "--quiet", branch]);
+        if (switched.code === 0) note(`back on ${branch}, which is ${plural(ahead, "commit")} ahead of what the parent records (commit the parent to record it)`);
+        else note(`left detached at ${head.slice(0, 8)}: switching back to ${branch} failed (${gitErrorText(switched.stderr) || "local changes?"})`);
+      } else {
+        note(`left detached at ${head.slice(0, 8)}: ${branch} and the recorded commit have diverged (use Fix detached HEADs)`);
+      }
+    } catch (error) {
+      note(`left detached: ${String((error as Error)?.message ?? error).split("\n")[0]}`);
+    }
+  }
+  return notes;
 }
 
 /** After `git submodule update` (which always detaches): every checked-out
@@ -783,13 +844,53 @@ export interface DetachedFix {
   detail: string;
   /** Safe to do without asking: nothing is checked out differently. */
   recommended: boolean;
+  /** Every fix that fits, this one first: one per branch (local or remote)
+   *  pointing at HEAD, a new branch per tag on it, and a new branch here. */
+  choices?: DetachedFix[];
+  /** Tags on the detached commit. */
+  tags?: string[];
 }
 
 const inScopeOf = (scope: string[]) => (file: string) => !scope.length || scope.some((target) => !target || target === "." || file === target || file.startsWith(`${target}/`));
 const isKeptBranch = (name: string) => name.startsWith("chrono/kept-");
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+/** The recommended fix (primaryFix) plus every other branch the user may pick. */
 async function planOne(parentAbsolute: string, relative: string, absolute: string, display: string, head: string): Promise<DetachedFix> {
+  const primary = await primaryFix(parentAbsolute, relative, absolute, display, head);
+  const fix = (action: DetachedFix["action"], branch: string, from: string | null, detail: string, recommended: boolean): DetachedFix => ({ path: display, head, action, branch, from, detail, recommended });
+  const lines = (out: string) => out.split("\n").filter(Boolean).map((line) => line.split("\0"));
+  const locals = new Map(lines((await runGit(absolute, ["for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads"])).stdout) as Array<[string, string]>);
+  const pointing = lines((await runGit(absolute, ["for-each-ref", `--points-at=${head}`, "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"])).stdout).map(([ref]) => ref);
+  const tags = pointing.filter((ref) => ref.startsWith("refs/tags/")).map((ref) => ref.slice(10));
+  const choices: DetachedFix[] = primary.action === "none" ? [] : [primary];
+  const add = (choice: DetachedFix) => { if (!choices.some((item) => item.action === choice.action && item.branch === choice.branch)) choices.push(choice); };
+  for (const ref of pointing.filter((item) => item.startsWith("refs/heads/"))) {
+    const name = ref.slice(11);
+    add(fix("switch", name, null, `${name} points at this commit: switch to it`, true));
+  }
+  for (const ref of pointing.filter((item) => item.startsWith("refs/remotes/") && !item.endsWith("/HEAD"))) {
+    const short = ref.slice(13);
+    const name = short.slice(short.indexOf("/") + 1);
+    const local = locals.get(name);
+    if (!local) add(fix("create", name, short, `${short} points at this commit: create ${name} tracking it`, true));
+    else if (local !== head && (await runGit(absolute, ["merge-base", "--is-ancestor", local, head])).code === 0) {
+      add(fix("fast_forward", name, head, `${short} points at this commit and ${name} is behind it: fast-forward ${name} and switch to it`, true));
+    }
+  }
+  for (const tag of tags) {
+    let name = `${tag}-branch`;
+    for (let n = 2; locals.has(name); n += 1) name = `${tag}-branch-${n}`;
+    if ((await runGit(absolute, ["check-ref-format", "--branch", name])).code === 0) add(fix("keep_branch", name, null, `Tag ${tag} is on this commit: create ${name} here and switch to it (the name can be changed)`, false));
+  }
+  let fresh = `detached-${head.slice(0, 8)}`;
+  for (let n = 2; locals.has(fresh); n += 1) fresh = `detached-${head.slice(0, 8)}-${n}`;
+  if (!choices.some((item) => item.action === "keep_branch")) add(fix("keep_branch", fresh, null, `Create a new branch ${fresh} here and switch to it (the name can be changed)`, false));
+  // Nothing recommended: the first choice is offered, unticked.
+  return { ...(choices[0] ?? primary), choices, tags };
+}
+
+async function primaryFix(parentAbsolute: string, relative: string, absolute: string, display: string, head: string): Promise<DetachedFix> {
   const fix = (action: DetachedFix["action"], branch: string | null, from: string | null, detail: string, recommended: boolean): DetachedFix => ({ path: display, head, action, branch, from, detail, recommended });
   const count = async (range: string) => Number((await runGit(absolute, ["rev-list", "--count", range])).stdout.trim()) || 0;
   const isAncestor = async (older: string, newer: string) => (await runGit(absolute, ["merge-base", "--is-ancestor", older, newer])).code === 0;
@@ -952,7 +1053,7 @@ export async function withAttachedSubmodules<T extends { stdout: string }>(input
   return { ...result, stdout: result.stdout ? `${result.stdout.replace(/\s+$/, "")}\n${note}\n` : `${note}\n` };
 }
 
-export async function submoduleBulk(inputPath: string, action: SubmoduleBulkAction, targets: string[]): Promise<SubmoduleBulkResult[]> {
+export async function submoduleBulk(inputPath: string, action: SubmoduleBulkAction, targets: string[], onProgress?: (result: SubmoduleBulkResult, done: number, total: number) => void): Promise<SubmoduleBulkResult[]> {
   if (!SUBMODULE_BULK_ACTIONS.includes(action)) throw new AppError("invalid", `unknown bulk action ${action}`);
   if (!targets.length) throw new AppError("invalid", "select at least one submodule");
   const root = await repositoryRoot(inputPath);
@@ -971,7 +1072,11 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
       const parentAbsolute = link.parent ? path.join(root, link.parent) : root;
       const relative = link.parent ? link.path.slice(link.parent.length + 1) : link.path;
       const head = await checkedOutHead(absolute);
-      const done = (status: SubmoduleBulkResult["status"], message: string) => results.set(link.path, { path: link.path, status, message });
+      const done = (status: SubmoduleBulkResult["status"], message: string) => {
+        const result = { path: link.path, status, message };
+        results.set(link.path, result);
+        onProgress?.(result, results.size, picked.length);
+      };
       try {
         if (!head && action !== "update" && action !== "update_remote") return done("skipped", "not initialized");
         switch (action) {

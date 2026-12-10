@@ -43,9 +43,12 @@ eq(git(path.join(temp, "leaf.git"), "rev-parse", "main"), git(leaf, "rev-parse",
 eq(git(path.join(temp, "mid.git"), "rev-parse", "main"), git(mid, "rev-parse", "HEAD"), "the submodule's commit too");
 eq(git(path.join(temp, "top.git"), "rev-parse", "embeddyn-power-electronics-light-curtain"), git(top, "rev-parse", "HEAD"), "and the parent's feature branch");
 
-// A detached submodule commit that is on no remote stops the push with a clear message.
+// A detached submodule commit that is on no remote and that no branch can
+// safely take (its branch has moved on elsewhere) stops the push with a clear
+// message. (One on top of its branch is moved onto it: submodule-pull-push.)
 git(leaf, "switch", "-q", "--detach");
 fs.writeFileSync(path.join(leaf, "h.txt"), "unpushed"); git(leaf, "add", "."); git(leaf, "commit", "-qm", "detached work");
+git(leaf, "update-ref", "refs/heads/main", git(leaf, "commit-tree", "main^{tree}", "-p", "main", "-m", "main moved on"));
 git(mid, "add", "lib/leaf"); git(mid, "commit", "-qm", "point at detached work");
 git(top, "add", "externals/mid"); git(top, "commit", "-qm", "bump again");
 const before = git(path.join(temp, "top.git"), "rev-parse", "embeddyn-power-electronics-light-curtain");

@@ -102,6 +102,8 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
 
   useEffect(() => {
     let cancelled = false;
+    // Show this repository's last known tree at once (never the previous tab's).
+    setSubTree((current) => api.known.submoduleTree(repositoryPath) ?? (current?.root === repositoryPath ? current : null));
     api.submoduleTree(repositoryPath).then((tree) => {
       if (cancelled) return;
       setSubTree(tree);
@@ -113,6 +115,13 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
 
   useEffect(() => {
     let cancelled = false;
+    const knownRefs = api.known.refGroups(repositoryPath);
+    if (knownRefs) {
+      setRefs(knownRefs);
+      setRemotes(api.known.remotes(repositoryPath) ?? []);
+      setParents(api.known.stackParents(repositoryPath) ?? {});
+      setFlow(api.known.gitflowConfig(repositoryPath) ?? null);
+    }
     Promise.all([api.refGroups(repositoryPath), api.remotes(repositoryPath).catch(() => []), api.stackParents(repositoryPath).catch(() => ({})), api.gitflowConfig(repositoryPath).catch(() => null)])
       .then(([groups, remoteList, stackParents, flowConfig]) => {
         if (cancelled) return;

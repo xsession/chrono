@@ -162,6 +162,22 @@ export type ConflictLabels = {
   base: string;
   current: string;
   incoming: string;
+  currentRef?: string | null;
+  incomingRef?: string | null;
+};
+
+export type SubmoduleConflictSide = { oid: string; present: boolean; subject: string | null; author: string | null; date: string | null; refs: Array<{ name: string; at: boolean }> };
+export type SubmoduleConflictInfo = {
+  checkedOut: string | null;
+  base: SubmoduleConflictSide | null;
+  current: SubmoduleConflictSide | null;
+  incoming: SubmoduleConflictSide | null;
+  relation: "same" | "current_ahead" | "incoming_ahead" | "diverged" | "unknown";
+  currentOnly: Array<{ oid: string; subject: string }>;
+  incomingOnly: Array<{ oid: string; subject: string }>;
+  currentOnlyCount: number;
+  incomingOnlyCount: number;
+  suggestion: string;
 };
 
 export type ConflictKind = "content" | "addAdd" | "currentDeleted" | "incomingDeleted" | "bothDeleted" | "complex";
@@ -188,6 +204,7 @@ export type ConflictFileDetail = {
   workingBinary: boolean;
   workingTruncated: boolean;
   workingSize: number;
+  submodule?: SubmoduleConflictInfo | null;
 };
 
 export type ConflictResolutionStrategy = "current" | "incoming" | "merged" | "working" | "delete";
@@ -883,6 +900,10 @@ export type DetachedFix = {
   from: string | null;
   detail: string;
   recommended: boolean;
+  /** Every fix that fits, the recommended one first. */
+  choices?: DetachedFix[];
+  /** Tags on the detached commit. */
+  tags?: string[];
 };
 export type SubmoduleBulkResult = { path: string; status: "ok" | "skipped" | "failed"; message: string };
 export type SubmoduleForeachResult = { path: string; code: number | null; stdout: string; stderr: string; ms: number };
