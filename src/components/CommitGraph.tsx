@@ -60,6 +60,8 @@ type Props = {
   overlay?: ReactNode;
   /** restore a file from a commit (or its parent) into the working tree */
   onRestoreFile?: (revision: string, file: string) => void | Promise<void>;
+  /** double-click on a branch or tag pill in the Branch / Tag column */
+  onCheckoutRef?: (tag: RefTag) => void | Promise<void>;
 };
 
 type HighlightMode = "all" | "current" | "selected" | "fork";
@@ -98,13 +100,18 @@ function RefName({ name }: { name: string }) {
 /** Branch / Tag cell: the refs pointing at this row's commit (the top of
  *  their branch chain), the first one as a pill in the lane's colour and the
  *  rest as "+n", with a line running on to the node in the graph column. */
-function RefTagCell({ tags, color }: { tags: RefTag[]; color: string }) {
+function RefTagCell({ tags, color, onCheckout }: { tags: RefTag[]; color: string; onCheckout?: (tag: RefTag) => void }) {
   if (!tags.length) return <span className="ux-ref-cell" />;
   const [first, ...rest] = tags;
+  // Double-click checks out the branch (the local one, or a tracking branch
+  // for a remote-only one) or the tag; the checked-out branch, stashes and
+  // worktrees have nothing to check out.
+  const checkable = onCheckout && !first.current && (first.kind === "branch" || first.kind === "tag");
   const icon = first.kind === "tag" ? "tag" : first.kind === "stash" ? "stash" : first.kind === "worktree" ? "worktree" : first.current ? "check" : "branch";
   return (
-    <span className="ux-ref-cell has-refs" style={{ ["--lane" as string]: color }} title={tags.map(describeRefTag).join("\n")}>
-      <span className={`ux-ref-pill ux-ref-pill--${first.kind}${first.current ? " is-current" : ""}`}>
+    <span className="ux-ref-cell has-refs" style={{ ["--lane" as string]: color }} title={`${tags.map(describeRefTag).join("\n")}${checkable ? `\n\nDouble-click to check out ${first.name}` : ""}`}>
+      <span className={`ux-ref-pill ux-ref-pill--${first.kind}${first.current ? " is-current" : ""}${checkable ? " is-checkable" : ""}`}
+        onDoubleClick={checkable ? (event) => { event.stopPropagation(); onCheckout(first); } : undefined}>
         <Icon name={icon} />
         <RefName name={first.name} />
         {first.kind === "branch" && first.local && <span className="ux-ref-where" aria-label="local">●</span>}
@@ -210,7 +217,7 @@ function RowGraph({
   );
 }
 
-export function CommitGraph({ repositoryPath, commits, branches, headSha, selected, onSelect, onCopyCommit, onCommitAction, onCreateBranchAt, onCreateTagAt, onResetTo, actionBusy = false, onOpenWorktree, historyHasNewer = false, historyHasMore = false, historyLoading = false, historyLoadingDirection = null, onLoadNewer, onLoadMore, wipNode = null, inspector, scrollTo = null, extraActions = [], overlay, onRestoreFile }: Props) {
+export function CommitGraph({ repositoryPath, commits, branches, headSha, selected, onSelect, onCopyCommit, onCommitAction, onCreateBranchAt, onCreateTagAt, onResetTo, actionBusy = false, onOpenWorktree, historyHasNewer = false, historyHasMore = false, historyLoading = false, historyLoadingDirection = null, onLoadNewer, onLoadMore, wipNode = null, inspector, scrollTo = null, extraActions = [], overlay, onRestoreFile, onCheckoutRef }: Props) {
   const autolinkRules = useAutolinks(repositoryPath);
   const fileMenu = useContextMenu();
   const [signatures, setSignatures] = useState<Map<string, SignatureInfo>>(new Map());
@@ -838,7 +845,7 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
                     }
                   }}
                 >
-                  <RefTagCell tags={refTags} color={item.color} />
+                  <RefTagCell tags={refTags} color={item.color} onCheckout={onCheckoutRef && !actionBusy ? (tag) => void onCheckoutRef(tag) : undefined} />
                   <span className={`ux-graph-cell${graphClipped ? " is-clipped" : ""}`} style={{ width: graphColWidth }} aria-label={item.isMerge ? `${commit.parents.length} parents` : "Commit"}>
                     <RowGraph item={item} isHead={isHead} highlight={highlight} hasRefs={refTags.length > 0} svgWidth={graphWidthPx} />
                     <span

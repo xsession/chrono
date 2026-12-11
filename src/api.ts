@@ -123,6 +123,7 @@ import type {
   LandscapeScan,
   RepositoryChange,
 } from "./types";
+import { pushToast } from "./toastBus";
 
 // Diff display options (Settings → Display) are attached to diff viewer calls.
 const DIFF_OPTIONS_KEY = "chrono.diffOptions";
@@ -544,8 +545,15 @@ export const api = {
   streamRead: (id: string, offset: number) => invoke<{ text: string; offset: number; done: boolean; exitCode: number | null }>("stream_read", { id, offset }),
   push: (path: string, options: PushOptions & AuthRequest = {}) => invoke<CommandResult>("push_repository", { path, ...options }),
   clone: (request: CloneRequest & CloneOptions) => invoke<RepositorySummary>("clone_repository", request),
-  switchBranch: (path: string, branch: string) => invoke<void>("switch_branch", { path, branch }),
-  checkoutRemoteBranch: (path: string, branch: string) => invoke<void>("checkout_remote_branch", { path, branch }),
+  switchBranch: (path: string, branch: string) => invoke<{ message: string | null }>("switch_branch", { path, branch }).then((result) => {
+    if (result?.message) pushToast(result.message, "info", 8000);
+    return result;
+  }),
+  /** Uses an existing local branch of the same name when there is one; says what it did in a toast. */
+  checkoutRemoteBranch: (path: string, branch: string) => invoke<{ branch: string; message: string | null }>("checkout_remote_branch", { path, branch }).then((result) => {
+    if (result?.message) pushToast(result.message, "info", 8000);
+    return result;
+  }),
   createBranch: (path: string, branch: string) => invoke<void>("create_branch", { path, branch }),
   createBranchAt: (path: string, branch: string, revision: string) => invoke<void>("create_branch_at", { path, branch, revision }),
   resetTo: (path: string, revision: string, mode: ResetMode) => invoke<CommandResult>("reset_to_commit", { path, revision, mode }),

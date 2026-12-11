@@ -6,7 +6,7 @@
     "email": "noreply@codelayer.hu"
   },
   "private": true,
-  "version": "1.1.11",
+  "version": "1.1.12",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -61,6 +61,8 @@
     "test:landscape": "node --experimental-strip-types tests/landscape.test.ts",
     "test:folders": "node --experimental-strip-types tests/folders.test.ts",
     "test:watch": "node --experimental-strip-types tests/repoWatch.test.ts",
+    "test:fork-push": "node --experimental-strip-types --no-warnings tests/fork-push.test.ts",
+    "test:remote-checkout": "node --experimental-strip-types --no-warnings tests/remote-checkout.test.ts",
     "test:stash-history": "node --experimental-strip-types tests/history-stash.test.ts",
     "test:nested-commit": "node --experimental-strip-types tests/nested-commit.test.ts",
     "test:ai": "node --experimental-strip-types tests/ai.test.ts",
@@ -71,7 +73,7 @@
     "icons": "python3 scripts/make-icons.py",
     "version:sync": "node scripts/sync-version.mjs",
     "test:unit": "npm run test:markers && npm run test:graph && npm run test:history-window && npm run test:history-columns && npm run test:refs && npm run test:ref-visibility && npm run test:ui-contract && npm run test:sagas",
-    "test:all": "npm run test:unit && npm run test:lines && npm run test:submodules && npm run test:submodule-push && npm run test:submodule-remove && npm run test:submodule-safety && npm run test:submodule-detached && npm run test:submodule-pull-push && npm run test:submodule-push-check && npm run test:submodule-attach && npm run test:git-trust && npm run test:merge-view && npm run test:git-errors && npm run test:file-view && npm run test:lfs && npm run test:tags && npm run test:ci && npm run test:updater && npm run test:trust && npm run test:lanes && npm run test:landscape && npm run test:landscape-history && npm run test:folders && npm run test:watch && npm run test:roadmap && npm run test:bitbucket && npm run test:hosting && npm run test:github && npm run test:github-attach && npm run test:git && npm run test:api && npm run test:stash-history && npm run test:nested-commit && npm run test:ai && npm run test:ai-prompts && npm run test:commit-draft && npm run test:local-llm && npm run test:tui && npm run test:forks",
+    "test:all": "npm run test:unit && npm run test:lines && npm run test:submodules && npm run test:submodule-push && npm run test:submodule-remove && npm run test:submodule-safety && npm run test:submodule-detached && npm run test:submodule-pull-push && npm run test:submodule-push-check && npm run test:submodule-attach && npm run test:git-trust && npm run test:merge-view && npm run test:git-errors && npm run test:file-view && npm run test:lfs && npm run test:tags && npm run test:ci && npm run test:updater && npm run test:trust && npm run test:lanes && npm run test:landscape && npm run test:landscape-history && npm run test:folders && npm run test:watch && npm run test:roadmap && npm run test:bitbucket && npm run test:hosting && npm run test:github && npm run test:github-attach && npm run test:git && npm run test:api && npm run test:stash-history && npm run test:remote-checkout && npm run test:fork-push && npm run test:nested-commit && npm run test:ai && npm run test:ai-prompts && npm run test:commit-draft && npm run test:local-llm && npm run test:tui && npm run test:forks",
     "dist:linux": "npm run build && electron-builder --linux --publish never",
     "dist:deb": "npm run build && electron-builder --linux deb --publish never",
     "dist:arch": "npm run build && electron-builder --linux pacman --publish never",

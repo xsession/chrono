@@ -14,6 +14,7 @@ import { AppError } from "./lib/errors.ts";
 import { checkedStdout, gitErrorText, repositoryRoot, runGit, worktreeStatus, type WorktreeStatus } from "./lib/git.ts";
 import { finishStream, runGitStreaming } from "./lib/streams.ts";
 import { gitProcessEnv } from "./lib/gitCredentials.ts";
+import { isPermissionDenied, pushToFork } from "./forkPush.ts";
 
 export type SubmoduleState = "ok" | "drift" | "uninitialized" | "conflict";
 
@@ -1108,6 +1109,22 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
             if (attachNote === null) return done("skipped", `detached HEAD with ${unpushed} commit${unpushed === 1 ? "" : "s"} on no remote, on no branch's tip — put it on a branch (Attach to branch, or create one there)`);
             const branch = await runGit(absolute, ["symbolic-ref", "-q", "--short", "HEAD"]);
             const name = branch.stdout.trim();
+            // Refused for lack of access: push to your fork instead (forkPush.ts).
+            const failedPush = async (stderr: string, remote: string) => {
+              if (!isPermissionDenied(stderr)) return done("failed", pushError(stderr));
+              const fork = await pushToFork(absolute, name, remote);
+              return done(fork.ok ? "ok" : "failed", `${attachNote}${fork.message}`);
+            };
+            // A branch that pushes somewhere else than it pulls from (your fork).
+            const pushRemote = (await runGit(absolute, ["config", "--get", `branch.${name}.pushRemote`])).stdout.trim() || (await runGit(absolute, ["config", "--get", "remote.pushDefault"])).stdout.trim();
+            if (pushRemote) {
+              const tracked = `refs/remotes/${pushRemote}/${name}`;
+              const known = (await runGit(absolute, ["rev-parse", "-q", "--verify", tracked])).code === 0;
+              const ahead = known ? Number((await runGit(absolute, ["rev-list", "--count", `${tracked}..HEAD`])).stdout.trim()) || 0 : unpushed;
+              if (!ahead) return done("skipped", `${attachNote}nothing to push on ${name}`);
+              const output = await runGit(absolute, ["push", "--recurse-submodules=check", pushRemote, `refs/heads/${name}:refs/heads/${name}`]);
+              return output.code === 0 ? done("ok", `${attachNote}pushed ${ahead} commit${ahead === 1 ? "" : "s"} to ${pushRemote}/${name}`) : failedPush(output.stderr, pushRemote);
+            }
             const upstream = await runGit(absolute, ["rev-parse", "--abbrev-ref", "@{upstream}"]);
             if (upstream.code === 0) {
               const ahead = Number((await runGit(absolute, ["rev-list", "--count", "@{upstream}..HEAD"])).stdout.trim()) || 0;
@@ -1123,13 +1140,13 @@ export async function submoduleBulk(inputPath: string, action: SubmoduleBulkActi
                 ? [toRemote.stdout.trim(), `refs/heads/${name}:${toRef.stdout.trim()}`]
                 : [];
               const output = await runGit(absolute, ["push", "--recurse-submodules=check", ...explicit]);
-              return output.code === 0 ? done("ok", `${attachNote}pushed ${ahead} commit${ahead === 1 ? "" : "s"} to ${upstream.stdout.trim()}`) : done("failed", pushError(output.stderr));
+              return output.code === 0 ? done("ok", `${attachNote}pushed ${ahead} commit${ahead === 1 ? "" : "s"} to ${upstream.stdout.trim()}`) : failedPush(output.stderr, toRemote.stdout.trim() || upstream.stdout.trim().split("/")[0]);
             }
             const remotes = (await runGit(absolute, ["remote"])).stdout.split("\n").map((line) => line.trim()).filter(Boolean);
             const remote = remotes.includes("origin") ? "origin" : remotes[0];
             if (!remote) return done("skipped", "no remote");
             const output = await runGit(absolute, ["push", "--recurse-submodules=check", "--set-upstream", remote, `refs/heads/${name}:refs/heads/${name}`]);
-            return output.code === 0 ? done("ok", `${attachNote}pushed ${name} to ${remote} and set upstream`) : done("failed", pushError(output.stderr));
+            return output.code === 0 ? done("ok", `${attachNote}pushed ${name} to ${remote} and set upstream`) : failedPush(output.stderr, remote);
           }
           case "attach": {
             const outcome = await attachToBranch(parentAbsolute, relative, absolute);

@@ -9,6 +9,8 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { AppError } from "./errors.ts";
 import { recordGitCommand } from "./gitLog.ts";
 import { gitProcessEnv } from "./gitCredentials.ts";
@@ -333,6 +335,12 @@ export function gitErrorText(stderr: string): string {
   }
   let text = kept.join(" ").replace(/\s+/g, " ").trim();
   if (/repository not found|repository '[^']*' not found/i.test(text)) text += " — check that URL (a typo in .gitmodules or the remote, or no access to it)";
+  // GIT_TERMINAL_PROMPT=0: git wanted a user name or password and had none.
+  const login = /could not read (Username|Password) for '([^']+)'|Authentication failed for '([^']+)'/i.exec(text);
+  if (login) {
+    const site = (login[2] ?? login[3] ?? "").replace(/^https?:\/\/([^@/]*@)?/, "").replace(/\/.*$/, "") || "this remote";
+    text += login[1] ? ` — git needs a login for ${site} and Chrono has none to give it: add an access token for ${site} in Settings → Hosting connections (or Connect to GitHub), or set up a git credential helper; then try again` : ` — the login for ${site} was refused: check the access token saved for it in Settings → Hosting connections (it may have expired or lack write access)`;
+  }
   const lock = /Unable to create '([^']+\.lock)': File exists/i.exec(text);
   if (lock) text = `Another git program is using this repository right now (a fetch or status in another app, an editor, a hook); Chrono waited a few seconds. Try again in a moment. If no git program is running, a crashed one left ${lock[1]} behind: delete that file. (${text.slice(0, 160)})`;
   return text || lines.map((line) => line.trim()).filter(Boolean).slice(-3).join(" ");
@@ -513,3 +521,8 @@ export function parseNumstat(output: string): FileChangeStat[] {
  *  orphan "Notes added by 'git notes add'" commits in the graph). The
  *  `--exclude` options must precede `--all`. */
 export const HISTORY_ALL_REFS = ["--exclude=refs/notes/*", "--exclude=refs/chrono/*", "--all"] as const;
+
+/** Whether the repository declares submodules (a .gitmodules file at its root). */
+export function hasGitmodules(root: string): boolean {
+  try { return fs.statSync(path.join(root, ".gitmodules")).size > 0; } catch { return false; }
+}

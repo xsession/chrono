@@ -14,6 +14,7 @@ import { AppError, invalidError } from "./lib/errors.ts";
 import { workspacesFile } from "./workspaces.ts";
 import { commitSubmodules, submodulesOf } from "./nestedCommit.ts";
 import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
+import { isPermissionDenied, pushToFork } from "./forkPush.ts";
 import { diffRevisions, type RevisionDiff } from "./repo.ts";
 import { aroundSubmoduleUpdate, attachDetachedSubmodules, detachedPlan, fixDetached, initializedSubmodules, keepDetachedWork, pushFailureHint, submoduleBulk, unpublishedDetached } from "./submodules.ts";
 
@@ -30,6 +31,7 @@ import {
   parseNumstat,
   checked,
   checkedStdout,
+  hasGitmodules,
   hasHead,
   repositoryRoot,
   runGit,
@@ -431,6 +433,10 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   let remote = options.remote ? safeName(options.remote, "remote") : "";
   const upstream = await runGit(root, ["rev-parse", "--abbrev-ref", `${branch}@{upstream}`]);
   const hasUpstream = upstream.code === 0;
+  // A branch that pushes somewhere else than it pulls from (your fork, set by
+  // forkPush.ts or by hand) pushes there, to a branch of its own name.
+  const pushRemote = options.remote ? "" : (await runGit(root, ["config", "--get", `branch.${branch}.pushRemote`])).stdout.trim() || (await runGit(root, ["config", "--get", "remote.pushDefault"])).stdout.trim();
+  if (pushRemote) remote = pushRemote;
   if (!remote) {
     if (hasUpstream) remote = upstream.stdout.trim().split("/")[0];
     else {
@@ -441,10 +447,11 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   }
   // A configured push.recurseSubmodules=on-demand (or submodule.recurse)
   // gets the same safe handling as Push with submodules (issue #21).
-  const recurse = options.recurseSubmodules === true || ["on-demand", "only"].includes(await configuredPushRecurse(root));
+  // A repository without submodules has nothing for those steps to do.
+  const recurse = hasGitmodules(root) && (options.recurseSubmodules === true || ["on-demand", "only"].includes(await configuredPushRecurse(root)));
   const args = ["push"];
   if (options.force) args.push("--force-with-lease");
-  if (options.setUpstream || !hasUpstream) args.push("--set-upstream");
+  if (options.setUpstream || (!hasUpstream && !pushRemote)) args.push("--set-upstream");
   if (options.tags) args.push("--follow-tags");
   // git push --recurse-submodules=on-demand hands this refspec to every
   // submodule, which fails where the submodule has no such branch (issue
@@ -452,7 +459,7 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   // git only checks that the commits the parent points to are on a remote.
   if (recurse) args.push("--recurse-submodules=check"); // otherwise the user's own setting (no or check) applies
   if (options.streamId) args.push("--progress");
-  const target = hasUpstream && !options.remote ? upstream.stdout.trim().slice(remote.length + 1) : branch;
+  const target = hasUpstream && !options.remote && !pushRemote ? upstream.stdout.trim().slice(remote.length + 1) : branch;
   args.push(remote, `refs/heads/${branch}:refs/heads/${target}`);
   // Nothing new for the remote: say so without connecting. A repository you
   // cannot write to (a submodule's upstream opened in its own tab) answers 403
@@ -463,12 +470,12 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
     if ((await runGit(root, ["rev-parse", "-q", "--verify", ref])).code !== 0) return null;
     const ahead = Number((await runGit(root, ["rev-list", "--count", `${ref}..refs/heads/${branch}`])).stdout.trim()) || 0;
     if (ahead) return null;
-    if (!hasUpstream) await runGit(root, ["branch", "--set-upstream-to", `${remote}/${target}`, branch]);
+    if (!hasUpstream && !pushRemote) await runGit(root, ["branch", "--set-upstream-to", `${remote}/${target}`, branch]);
     const text = `Nothing to push: ${branch} has no commits that ${remote}/${target} lacks.${hasUpstream ? "" : ` (${branch} now tracks ${remote}/${target}.)`}\n`;
     if (options.streamId) { appendStream(options.streamId, text); finishStream(options.streamId, 0); }
     return { stdout: text, stderr: "", exitCode: 0 };
   };
-  if (!recurse) return (await nothingToPush()) ?? pushWithHints(root, args, options.streamId);
+  if (!recurse) return (await nothingToPush()) ?? pushWithHints(root, args, options.streamId, options.force ? undefined : { branch, remote });
   const log = (text: string) => { if (options.streamId) appendStream(options.streamId, `${text}\n`); };
   let failed: Array<{ path: string; message: string }> = [];
   try {
@@ -512,7 +519,7 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   const notPushed = failed.length ? `Not pushed: ${failed.map((result) => `${result.path} (${result.message})`).join("; ")}` : "";
   if (notPushed) log(notPushed);
   try {
-    const result = (await nothingToPush()) ?? await pushWithHints(root, args, options.streamId);
+    const result = (await nothingToPush()) ?? await pushWithHints(root, args, options.streamId, options.force ? undefined : { branch, remote });
     return notPushed ? { ...result, stdout: `${result.stdout.replace(/\s+$/, "")}${result.stdout.trim() ? "\n" : ""}${notPushed}\n` } : result;
   } catch (error) {
     const message = String((error as Error).message);
@@ -531,7 +538,26 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
 
 export { pushFailureHint } from "./submodules.ts";
 
-async function pushWithHints(root: string, args: string[], streamId: string | null | undefined): Promise<CommandResult> {
+async function pushWithHints(root: string, args: string[], streamId: string | null | undefined, fork?: { branch: string; remote: string }): Promise<CommandResult> {
+  // A push this account may not make (403): push to your fork instead (forkPush.ts).
+  if (fork) {
+    const out = streamId ? await runGitStreaming(root, args, streamId) : await runGit(root, args);
+    if (out.code === 0) {
+      if (streamId) finishStream(streamId, 0);
+      return { stdout: out.stdout, stderr: out.stderr, exitCode: 0 };
+    }
+    if (isPermissionDenied(out.stderr)) {
+      if (streamId) appendStream(streamId, `Looking for your fork of the repository behind ${fork.remote}…\n`);
+      const result = await pushToFork(root, fork.branch, fork.remote);
+      if (streamId) { appendStream(streamId, `${result.message}\n`); finishStream(streamId, result.ok ? 0 : 1); }
+      if (result.ok) return { stdout: `${result.message}\n`, stderr: "", exitCode: 0 };
+      throw new AppError("command", result.message);
+    }
+    if (streamId) finishStream(streamId, out.code);
+    const message = `git ${args.join(" ")}: ${gitErrorText(out.stderr) || `exit code ${out.code}`}`;
+    const hint = pushFailureHint(message);
+    throw new AppError("command", hint ? `${message} — ${hint}` : message);
+  }
   try {
     return await streamed(root, args, streamId);
   } catch (error) {

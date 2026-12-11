@@ -75,4 +75,35 @@ ok(gitErrorText("Fetching submodule a\nFetching submodule b") === "Fetching subm
   fs.rmSync(repo, { recursive: true, force: true });
 }
 
+// No login: GIT_TERMINAL_PROMPT=0 turns git's prompt into "could not read Username".
+{
+  const text = gitErrorText("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n");
+  ok(/needs a login for github\.com/.test(text) && /Settings → Hosting connections/.test(text), "a missing login says where to add a token");
+  ok(/was refused/.test(gitErrorText("remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/x/y.git/'\n")), "a refused login says to check the saved token");
+}
+
+// "Push with submodules" in a repository without submodules: a plain push.
+{
+  const { push } = await import("../server/src/gkOps.ts");
+  const { default: fs } = await import("node:fs");
+  const { default: path } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const { default: os } = await import("node:os");
+  const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "chrono-nosub-push-")));
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+  git(temp, "init", "-q", "--bare", "-b", "main", "remote.git");
+  git(temp, "clone", "-q", path.join(temp, "remote.git"), "work");
+  const work = path.join(temp, "work");
+  fs.writeFileSync(path.join(work, "a.txt"), "a\n");
+  git(work, "add", "a.txt");
+  git(work, "commit", "-qm", "first");
+  const { readStream } = await import("../server/src/lib/streams.ts");
+  const streamId = "nosubpush1";
+  await push(work, { recurseSubmodules: true, streamId });
+  const log = readStream(streamId, 0).text;
+  ok(git(temp, "-C", "remote.git", "rev-parse", "main") === git(work, "rev-parse", "HEAD"), "push with submodules works in a repository without submodules");
+  ok(!/Looking for submodules/.test(log), "and skips the submodule steps");
+  fs.rmSync(temp, { recursive: true, force: true });
+}
+
 console.log(`git errors: ${checks} checks passed`);

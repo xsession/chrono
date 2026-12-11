@@ -615,16 +615,18 @@ export default function App() {
 
   const runPull = useCallback((mode: PullMode) => {
     const base = mode === "fetch" ? "Fetch" : mode === "rebase" ? "Pull (rebase)" : "Pull";
-    const label = mode === "keep-submodules" ? "Pull and keep local submodules" : recurseSubmodules ? `${base} with submodules` : base;
-    void runRepositoryAction(label, () => withLiveOutput(label, (streamId) => api.pull(path, mode, streamId, recurseSubmodules)));
-  }, [path, runRepositoryAction, recurseSubmodules]);
+    // "with submodules" only where there are submodules (a .gitmodules file).
+    const withSubs = recurseSubmodules && summary?.hasSubmodules !== false;
+    const label = mode === "keep-submodules" ? "Pull and keep local submodules" : withSubs ? `${base} with submodules` : base;
+    void runRepositoryAction(label, () => withLiveOutput(label, (streamId) => api.pull(path, mode, streamId, withSubs)));
+  }, [path, runRepositoryAction, recurseSubmodules, summary?.hasSubmodules]);
 
   /** Push with submodules first checks the submodules; problems open a
    *  dialog that explains them and offers fixes before anything is pushed. */
   const [pushCheck, setPushCheck] = useState<{ issues: SubmodulePushIssue[]; options: PushOptions } | null>(null);
   const runPush = useCallback(async (options: PushOptions, checked = false) => {
     if (options.force && !(await askConfirm("Force push", `Force push ${summary?.branch ?? "HEAD"} with --force-with-lease? Remote commits not present locally will be overwritten.`, { confirm: "Force push", danger: true }))) return;
-    const withSubs = options.recurseSubmodules ?? recurseSubmodules;
+    const withSubs = (options.recurseSubmodules ?? recurseSubmodules) && summary?.hasSubmodules !== false;
     if (withSubs && !checked && path) {
       setMessage("Checking submodules before pushing…");
       const found = await api.submodulePushCheck(path).then((result) => result.issues).catch(() => []);
@@ -632,7 +634,7 @@ export default function App() {
     }
     const label = `${options.force ? "Force push" : "Push"}${withSubs ? " with submodules" : ""}`;
     await runRepositoryAction(label, () => withLiveOutput(label, (streamId) => api.push(path, { ...options, recurseSubmodules: withSubs, streamId })));
-  }, [path, runRepositoryAction, summary?.branch, recurseSubmodules]);
+  }, [path, runRepositoryAction, summary?.branch, recurseSubmodules, summary?.hasSubmodules]);
 
   const updateAllSubmodules = useCallback((remote: boolean) => {
     const label = remote ? "Update submodules to remote tips" : "Initialize & update submodules";
@@ -1184,6 +1186,12 @@ export default function App() {
                 wipNode={{ count: dirtyCount, conflicts: conflictCount, branch: summary?.branch ?? null, selected: wipSelected, onSelect: () => setWipSelected(true) }}
                 scrollTo={scrollTo}
                 extraActions={graphExtraActions}
+                onCheckoutRef={(ref) => {
+                  if (ref.kind === "tag") return runRepositoryAction(`Checkout ${ref.name}`, () => api.workflow(path, { operation: "checkout_tag", args: [ref.name] }));
+                  if (ref.local) return runRepositoryAction(`Checkout ${ref.name}`, () => api.switchBranch(path, ref.name));
+                  const remote = ref.remotes.find((name) => name.startsWith("origin/")) ?? ref.remotes[0];
+                  if (remote) return runRepositoryAction(`Checkout ${remote}`, () => api.checkoutRemoteBranch(path, remote));
+                }}
                 onRestoreFile={(revision, file) => runRepositoryAction(`Restore ${file} from ${revision.slice(0, 8)}`, () => api.explorerAction(path, { action: "checkout_revision", files: [file], revision }))}
                 overlay={wipSelected && wipDiff ? (
                   <div className="gk-center-overlay">

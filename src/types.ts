@@ -6,6 +6,8 @@ export type RepositorySummary = {
   ahead: number;
   behind: number;
   dirty: boolean;
+  /** A .gitmodules file exists (older servers leave it out). */
+  hasSubmodules?: boolean;
 };
 
 export type CommitRecord = {

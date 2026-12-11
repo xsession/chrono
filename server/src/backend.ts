@@ -13,6 +13,7 @@ import {
   checked,
   checkedStdout,
   COMMIT_FORMAT,
+  hasGitmodules,
   hasHead,
   parseCommits,
   repositoryRoot,
@@ -29,6 +30,8 @@ export interface RepositorySummary {
   ahead: number;
   behind: number;
   dirty: boolean;
+  /** A .gitmodules file exists: the "with submodules" steps have something to do. */
+  hasSubmodules: boolean;
 }
 
 export interface FileChange {
@@ -122,6 +125,7 @@ export async function repositorySummary(inputPath: string): Promise<RepositorySu
     ahead,
     behind,
     dirty,
+    hasSubmodules: hasGitmodules(root),
   };
 }
 
@@ -367,16 +371,105 @@ function withAuth(url: string, username?: string | null, token?: string | null):
   return url;
 }
 
-export async function switchBranch(inputPath: string, branch: string): Promise<void> {
-  await checked(inputPath, ["switch", branch]);
+/** Runs a checkout with the working tree's changes stashed first and popped
+ *  back on top afterwards, so changes that touch the same files as the other
+ *  branch do not block it. Only when needed: a change to a file the checkout
+ *  rewrites (one that differs between HEAD and any of `targets`); otherwise
+ *  git carries the changes over by itself. If popping conflicts, the changes
+ *  stay in the stash too and the message says so. */
+async function withAutostash<T extends { message: string | null }>(inputPath: string, label: string, targets: string[], run: () => Promise<T>): Promise<T> {
+  if (!(await hasHead(inputPath))) return run();
+  const lines = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const changed = new Set(lines(await checkedStdout(inputPath, ["diff", "--name-only", "--ignore-submodules=dirty", "HEAD"])));
+  if (!changed.size) return run();
+  let needed = false;
+  for (const target of targets) {
+    const touched = await runGit(inputPath, ["diff", "--name-only", "--no-renames", "HEAD", target, "--"]);
+    if (touched.code === 0 && lines(touched.stdout).some((file) => changed.has(file))) { needed = true; break; }
+  }
+  if (!needed) return run();
+  const dirty = changed.size;
+  await checked(inputPath, ["stash", "push", "--quiet", "-m", `Chrono autostash: ${label}`]);
+  const pop = async () => {
+    const popped = await runGit(inputPath, ["stash", "pop", "--quiet"]);
+    return popped.code === 0;
+  };
+  let result: T;
+  try {
+    result = await run();
+  } catch (error) {
+    await pop();
+    throw error;
+  }
+  const files = dirty === 1 ? "1 changed file was" : `${dirty} changed files were`;
+  const note = (await pop())
+    ? `your ${files} stashed and put back on top`
+    : `your ${files} stashed, but putting them back on top conflicted: resolve the conflicts; the changes are also kept in the stash (stash@{0}) until you drop it`;
+  return { ...result, message: result.message ? `${result.message}; ${note}` : `${note.charAt(0).toUpperCase()}${note.slice(1)}` };
 }
 
-/** Check out a remote-tracking ref as a new local branch (git switch --track).
- *  Accepts "origin/master" form. */
-export async function checkoutRemoteBranch(inputPath: string, remoteBranch: string): Promise<void> {
-  const name = remoteBranch.trim();
+export async function switchBranch(inputPath: string, branch: string): Promise<{ message: string | null }> {
+  if (!branch.trim() || branch.startsWith("-")) throw invalidError("invalid branch name");
+  return withAutostash(inputPath, `checkout ${branch}`, [`refs/heads/${branch}`], async () => {
+    await checked(inputPath, ["switch", branch]);
+    return { message: null };
+  });
+}
+
+export interface RemoteCheckout {
+  /** The local branch that is checked out now. */
+  branch: string;
+  /** What happened, when it is not simply "a new branch was created". */
+  message: string | null;
+}
+
+/** Check out a remote branch ("origin/main"). Without a local branch of that
+ *  name, creates one that tracks it. With one, checks that one out instead of
+ *  failing ("a branch named 'main' already exists"). If it tracks this remote
+ *  branch and is only behind, it is fast-forwarded. It is never moved back,
+ *  and commits of its own are never dropped. */
+export async function checkoutRemoteBranch(inputPath: string, remoteBranch: string): Promise<RemoteCheckout> {
+  const name = remoteBranch.trim().replace(/^refs\/remotes\//, "");
   if (!name || name.startsWith("-") || name.includes("\0")) throw invalidError("invalid branch name");
-  await checked(inputPath, ["switch", "--track", name]);
+  // Remote names may contain "/", so take the longest remote the name starts with.
+  const remotes = (await checkedStdout(inputPath, ["remote"])).split("\n").map((line) => line.trim()).filter(Boolean);
+  const remote = remotes.filter((candidate) => name.startsWith(`${candidate}/`)).sort((a, b) => b.length - a.length)[0];
+  if (!remote) {
+    await checked(inputPath, ["switch", "--track", name]);
+    return { branch: name, message: null };
+  }
+  const local = name.slice(remote.length + 1);
+  return withAutostash(inputPath, `checkout ${name}`, [`refs/heads/${local}`, `refs/remotes/${name}`], () => checkoutRemoteInto(inputPath, name, local));
+}
+
+async function checkoutRemoteInto(inputPath: string, name: string, local: string): Promise<RemoteCheckout> {
+  const remoteRef = `refs/remotes/${name}`;
+  const localRef = `refs/heads/${local}`;
+  if ((await runGit(inputPath, ["rev-parse", "--verify", "--quiet", localRef])).code !== 0) {
+    await checked(inputPath, ["switch", "-c", local, "--track", name]);
+    return { branch: local, message: null };
+  }
+
+  const wasCurrent = (await runGit(inputPath, ["symbolic-ref", "--quiet", "HEAD"])).stdout.trim() === localRef;
+  if (!wasCurrent) await checked(inputPath, ["switch", local]);
+  const opening = wasCurrent ? `${local} is already checked out` : `Switched to your local ${local}`;
+  const counts = (await checkedStdout(inputPath, ["rev-list", "--left-right", "--count", `${localRef}...${remoteRef}`])).trim().split(/\s+/).map(Number);
+  const [ahead, behind] = [counts[0] || 0, counts[1] || 0];
+  const commits = (count: number) => `${count} commit${count === 1 ? "" : "s"}`;
+  const upstream = (await runGit(inputPath, ["for-each-ref", "--format=%(upstream)", localRef])).stdout.trim();
+  if (upstream !== remoteRef) {
+    if (!ahead && !behind) return { branch: local, message: `${opening}; it is at the same commit as ${name}` };
+    const tracks = upstream ? `it tracks ${upstream.replace(/^refs\/(remotes|heads)\//, "")}` : "it tracks no remote branch";
+    return { branch: local, message: `${opening}; ${tracks}, not ${name}, so it was left where it is (${commits(ahead)} ahead, ${commits(behind)} behind ${name})` };
+  }
+  if (!behind) return { branch: local, message: ahead ? `${opening}; it has ${commits(ahead)} that are not on ${name} yet (push to publish them)` : `${opening} and up to date with ${name}` };
+  if (ahead) return { branch: local, message: `${opening}; it and ${name} have diverged (${commits(ahead)} ahead, ${commits(behind)} behind): pull to combine them` };
+  const forwarded = await runGit(inputPath, ["merge", "--ff-only", "--quiet", remoteRef]);
+  if (forwarded.code !== 0) {
+    const reason = forwarded.stderr.split("\n").map((line) => line.trim()).find((line) => /^(error|fatal):/.test(line))?.replace(/^(error|fatal):\s*/, "") ?? "git merge --ff-only failed";
+    return { branch: local, message: `${opening}; it is ${commits(behind)} behind ${name} but could not be fast-forwarded: ${reason}` };
+  }
+  return { branch: local, message: `${opening} and fast-forwarded ${commits(behind)} to ${name}` };
 }
 
 export async function createBranch(inputPath: string, branch: string): Promise<void> {
