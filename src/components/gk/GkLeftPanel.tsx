@@ -11,6 +11,7 @@ import { Icon, type IconName } from "../Icon";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { askChoice, askConfirm, askFields, askText } from "../DialogHost";
 import { pushToast } from "../../toastBus";
+import { pushToSubmenu } from "./pushTargetMenu";
 import { plural } from "../../plural";
 import type { ForkStatus } from "../../types";
 import { forkBadge } from "../ForksView";
@@ -175,6 +176,13 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
   const fullName = (branch: BranchRef) => (branch.remote ? `${branch.remote}/${branch.name}` : branch.name);
 
   // ------------------------------------------------------------------ actions
+  /** Adds "Push <branch> to ▸" (pick the remote) after `afterId` once the submodule's remotes are known. */
+  const addPushTo = async (items: MenuItem[], absolute: string, label: string, afterId: string) => {
+    const entry = await pushToSubmenu(absolute, (remote) => void run(`Push ${label} to ${remote}`, () => api.push(absolute, { remote, remember: true })));
+    if (!entry) return;
+    const at = items.findIndex((item) => item.id === afterId);
+    menu.update([...items.slice(0, at + 1), entry, ...items.slice(at + 1)]);
+  };
   const checkout = (branch: BranchRef) => run(`Checkout ${fullName(branch)}`, () => (branch.remote ? api.checkoutRemoteBranch(repositoryPath, fullName(branch)) : api.switchBranch(repositoryPath, branch.name)));
   const createBranchAt = async (revision: string, label: string) => {
     const name = await askText(`Create branch at ${label}`, "Branch name", "");
@@ -564,7 +572,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
                 title={`${node.path} — ${status.title}`}
                 onClick={() => node.children && toggleSub()}
                 onDoubleClick={() => node.state !== "uninitialized" && onOpenRepository(absolute)}
-                onContextMenu={(event) => menu.open(event, [
+                onContextMenu={(event) => { const items: MenuItem[] = [
                   { id: "open", label: "Open submodule", icon: "external", disabled: node.state === "uninitialized", onSelect: () => onOpenRepository(absolute) },
                   { id: "map", label: "Show in submodule map", icon: "submodule", disabled: !onOpenSubmoduleMap, onSelect: () => onOpenSubmoduleMap?.() },
                   { id: "update", label: node.state === "uninitialized" ? "Initialize (recursive)" : "Check out the recorded commit", disabled: busy, onSelect: () => run(`Update ${node.path}`, () => api.submoduleAction(repositoryPath, "update", node.path)) },
@@ -577,7 +585,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
                     const force = await askRemoveSubmodule(repositoryPath, node.path);
                     if (force !== null) await run(`Remove ${node.path}`, () => api.removeSubmodule(repositoryPath, node.path, force));
                   } },
-                ], node.path)}>
+                ]; menu.open(event, items, node.path); if (node.state !== "uninitialized") void addPushTo(items, absolute, node.path, "push"); }}>
                 {node.children ? <Icon name={isOpen ? "chevronDown" : "chevronRight"} className="gk-sub-twisty" /> : <span className="gk-sub-twisty" />}
                 <i className={`sm-dot sm-tone-${status.tone}`} aria-hidden="true" />
                 <span className="gk-ref-name">{node.name}</span>

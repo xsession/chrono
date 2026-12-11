@@ -557,7 +557,17 @@ export type PushOptions = {
   tags?: boolean;
   /** Push the submodule commits the pushed commits point to first (on-demand). */
   recurseSubmodules?: boolean;
+  /** With `remote`: push this branch there from now on. */
+  remember?: boolean;
   streamId?: string;
+};
+
+/** The remotes a branch can be pushed to, and which one Push uses now (server: gkOps.pushTarget). */
+export type PushTarget = {
+  branch: string | null;
+  upstream: string | null;
+  pushTo: string | null;
+  remotes: Array<{ name: string; url: string }>;
 };
 
 export type CommitOptions = {
@@ -823,6 +833,8 @@ export type SubmoduleNode = {
   drift: { ahead: number; behind: number } | null;
   branch: string | null;
   upstream: string | null;
+  /** The remote the branch pushes to when that is not the one it pulls from. */
+  pushTo?: string | null;
   ahead: number;
   behind: number;
   changes: number;

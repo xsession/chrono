@@ -138,6 +138,8 @@ export function useContextMenu() {
       setState({ x: event.clientX, y: event.clientY, items, title });
     },
     close: () => setState(null),
+    /** Replace the items of the menu that is open (data that arrived after it opened); a closed menu stays closed. */
+    update: (items: MenuItem[]) => setState((current) => (current ? { ...current, items } : current)),
     element: state ? <ContextMenu x={state.x} y={state.y} items={state.items} title={state.title} onClose={() => setState(null)} /> : null,
   };
 }

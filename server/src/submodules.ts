@@ -35,6 +35,8 @@ export interface SubmoduleNode {
   drift: { ahead: number; behind: number } | null;
   branch: string | null;
   upstream: string | null;
+  /** The remote the branch pushes to when that is not the one it pulls from (branch.<name>.pushRemote). */
+  pushTo?: string | null;
   ahead: number;
   behind: number;
   /** Tracked files changed in this submodule (staged or not), excluding nested submodule contents. */
@@ -275,7 +277,7 @@ export async function submoduleTree(inputPath: string): Promise<SubmoduleTree> {
     // remote's default branch (every git process is costly on a slow drive).
     const [url, refs, clean] = await Promise.all([
       runGit(absolute, ["config", "--get", "remote.origin.url"]),
-      runGit(absolute, ["for-each-ref", "--format=%(HEAD)%00%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref:short)", "refs/heads", "refs/remotes/origin/HEAD"]),
+      runGit(absolute, ["for-each-ref", "--format=%(HEAD)%00%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref:short)%00%(push:remotename)%00%(upstream:remotename)", "refs/heads", "refs/remotes/origin/HEAD"]),
       cleanInside(link.path),
     ]);
     const refLines = refs.stdout.split("\n").map((line) => line.split("\0"));
@@ -285,6 +287,7 @@ export async function submoduleTree(inputPath: string): Promise<SubmoduleTree> {
       node.upstream = current[2] || null;
       node.ahead = Number(/ahead (\d+)/.exec(current[3] ?? "")?.[1] ?? 0);
       node.behind = Number(/behind (\d+)/.exec(current[3] ?? "")?.[1] ?? 0);
+      if (current[5] && current[5] !== current[6]) node.pushTo = current[5];
     }
     const originDefault = refLines.find((fields) => fields[1] === "refs/remotes/origin/HEAD")?.[4]?.replace(/^origin\//, "") ?? "";
     if (!clean) {

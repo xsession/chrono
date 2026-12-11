@@ -632,7 +632,7 @@ export default function App() {
       const found = await api.submodulePushCheck(path).then((result) => result.issues).catch(() => []);
       if (found.length) { setMessage(`${found.length} submodule(s) need attention before pushing`); setPushCheck({ issues: found, options }); return; }
     }
-    const label = `${options.force ? "Force push" : "Push"}${withSubs ? " with submodules" : ""}`;
+    const label = `${options.force ? "Force push" : "Push"}${options.remote ? ` to ${options.remote}` : ""}${withSubs ? " with submodules" : ""}`;
     await runRepositoryAction(label, () => withLiveOutput(label, (streamId) => api.push(path, { ...options, recurseSubmodules: withSubs, streamId })));
   }, [path, runRepositoryAction, summary?.branch, recurseSubmodules, summary?.hasSubmodules]);
 

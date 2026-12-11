@@ -12,6 +12,7 @@ import { pushToast } from "../../toastBus";
 import { plural } from "../../plural";
 import type { ForkStatus } from "../../types";
 import { forkBadge } from "../ForksView";
+import { pushToSubmenu } from "./pushTargetMenu";
 
 type Filter = "all" | "attention" | "dirty" | "drift" | "uninitialized" | "outdated";
 type Mode = "list" | "mindmap";
@@ -264,6 +265,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
         : { id: "init", label: "Initialize (clone recursively)", icon: "download", disabled: busy, onSelect: () => act(`Initialize ${node.path}`, "init", node.path) },
       { id: "remote", label: "Update to latest remote commit", icon: "cloud", disabled: busy, onSelect: () => act(`Update ${node.path} from remote`, "update_remote", node.path) },
       { id: "fetch", label: "Fetch", icon: "refresh", disabled: busy || !initialized, onSelect: () => act(`Fetch ${node.path}`, "fetch", node.path) },
+      { id: "push", label: "Push", icon: "upload", disabled: busy || !initialized, onSelect: () => void run(`Push ${node.path}`, async () => { const [result] = await api.submoduleBulk(repositoryPath, "push", [node.path]); if (result?.status === "failed") throw new Error(result.message); return result?.message; }).then(() => load()) },
       { id: "sync", label: "Sync URL from .gitmodules", disabled: busy, onSelect: () => act(`Sync ${node.path}`, "sync", node.path) },
       { kind: "separator", id: "s-tree" },
       { id: "pick-tree", label: node.children ? `Select with ${subtree(node.path).length - 1} nested` : "Select", onSelect: () => setPicked((current) => new Set([...current, ...subtree(node.path)])) },
@@ -286,6 +288,12 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
       } },
     ];
     menu.open(event, items, node.path);
+    // "Push <branch> to ▸": pick the remote, once this submodule's remotes are known.
+    if (initialized) void pushToSubmenu(absolute, (remote) => void run(`Push ${node.path} to ${remote}`, () => api.push(absolute, { remote, remember: true })).then(() => load())).then((entry) => {
+      if (!entry) return;
+      const at = items.findIndex((item) => item.id === "push");
+      menu.update([...items.slice(0, at + 1), entry, ...items.slice(at + 1)]);
+    });
   };
 
   const totals = tree?.totals;
@@ -449,6 +457,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
               <dt>Status</dt><dd className={`sm-tone-${status.tone}`}>{status.label}</dd>
               <dt>Checked out</dt><dd>{node.state === "uninitialized" ? "—" : <>{node.branch ?? "detached"} <code>{node.commit.slice(0, 10)}</code>{(node.ahead || node.behind) ? ` ↑${node.ahead} ↓${node.behind}` : ""}</>}</dd>
               {node.tracking && <><dt>Tracks</dt><dd>origin/{node.tracking.branch}{node.tracking.behind ? <span className="sm-outdated"> · {node.tracking.behind} commits behind</span> : " · up to date"}</dd></>}
+              {node.pushTo && <><dt>Pushes to</dt><dd>{node.pushTo}{node.branch ? `/${node.branch}` : ""}</dd></>}
               {node.recorded && <><dt>Parent records</dt><dd><code>{node.recorded.slice(0, 10)}</code></dd></>}
               {node.children > 0 && <><dt>Nested</dt><dd>{node.children} direct{node.attentionBelow ? `, ${node.attentionBelow} need attention` : ""}</dd></>}
               {node.url && <><dt>Remote</dt><dd className="sm-detail-url">{node.url}</dd></>}

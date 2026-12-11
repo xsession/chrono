@@ -116,7 +116,7 @@ const strList = (value: unknown): string[] => Array.isArray(value) ? value.filte
 // so a half-done operation is never left behind.
 const READ_ROUTES = new Set([
   "repository_wait_change",
-  "repository_summary", "repository_remotes", "repository_history", "repository_history_page", "history_query",
+  "repository_summary", "repository_remotes", "push_target", "repository_history", "repository_history_page", "history_query",
   "repository_status", "repository_branches", "repository_conflicts", "search_commits", "commit_details",
   "commit_file_diff", "list_tags", "reference_groups", "working_tree_diff", "unstaged_file_diff", "list_tree",
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
@@ -227,6 +227,7 @@ type Handler = (body: Record<string, unknown>) => Promise<unknown>;
 const routes: Record<string, Handler> = {
   repository_summary: (body) => backend.repositorySummary(bodyPath(body)),
   repository_remotes: (body) => backend.repositoryRemotes(bodyPath(body)),
+  push_target: (body) => gk.pushTarget(bodyPath(body)),
   repository_history: (body) =>
     backend.repositoryHistory(bodyPath(body), num(body.limit ?? 300, "limit")),
   repository_history_page: (body) =>
@@ -405,7 +406,7 @@ const routes: Record<string, Handler> = {
     return gk.journaled(bodyPath(body), label, "keep", () => gk.pull(bodyPath(body), mode, validStreamId(body.streamId), recurse));
   },
   push_repository: (body) =>
-    gk.push(bodyPath(body), { remote: optStr(body.remote), branch: optStr(body.branch), force: body.force === true, setUpstream: body.setUpstream === true, tags: body.tags === true, recurseSubmodules: body.recurseSubmodules === true, streamId: validStreamId(body.streamId) }),
+    gk.push(bodyPath(body), { remote: optStr(body.remote), branch: optStr(body.branch), force: body.force === true, setUpstream: body.setUpstream === true, tags: body.tags === true, recurseSubmodules: body.recurseSubmodules === true, remember: body.remember === true, streamId: validStreamId(body.streamId) }),
   submodules_update_all: (body) =>
     gk.journaled(bodyPath(body), body.remote === true ? "Update submodules to remote tips" : "Initialize and update submodules", "keep", () => gk.updateSubmodules(bodyPath(body), { remote: body.remote === true, streamId: validStreamId(body.streamId) })),
   clone_repository: (body) =>

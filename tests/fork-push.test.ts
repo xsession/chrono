@@ -124,6 +124,24 @@ try {
   commit(lone, "h.txt", "x\n", "lone change");
   const result = await pushToFork(lone, "main", "origin");
   ok(!result.ok && /add a GitHub token/.test(result.message), "with no token and no fork remote it says how to fix it");
+
+  // Picking the remote to push to (Push menu): remembered per branch.
+  const { pushTarget } = await import("../server/src/gkOps.ts");
+  const pick = path.join(temp, "pick");
+  git(temp, "clone", "-q", "https://github.com/me/parent.git", pick);
+  hubRepo("me", "backup", null);
+  git(pick, "remote", "add", "backup", "https://github.com/me/backup.git");
+  let target = await pushTarget(pick);
+  ok(target.pushTo === "origin" && target.upstream === "origin/main" && target.remotes.map((remote) => remote.name).join() === "backup,origin", "push target: every remote, origin used by default");
+  commit(pick, "p.txt", "pick\n", "pick change");
+  await push(pick, { remote: "backup", remember: true });
+  target = await pushTarget(pick);
+  ok(target.pushTo === "backup" && at("me", "backup") === git(pick, "rev-parse", "HEAD") && target.upstream === "origin/main", "pushed to the chosen remote, remembered, still pulling from origin");
+  commit(pick, "p.txt", "pick 2\n", "pick change 2");
+  await push(pick, {});
+  ok(at("me", "backup") === git(pick, "rev-parse", "HEAD"), "the plain Push button uses the chosen remote");
+  await push(pick, { remote: "origin", remember: true });
+  ok((await pushTarget(pick)).pushTo === "origin" && at("me", "parent") === git(pick, "rev-parse", "HEAD"), "choosing the remote it pulls from goes back to normal");
 } finally {
   server.close();
   fs.rmSync(temp, { recursive: true, force: true });

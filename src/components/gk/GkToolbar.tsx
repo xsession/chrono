@@ -7,6 +7,8 @@ import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { plural } from "../../plural";
 import type { ForkStatus } from "../../types";
 import { forkBadge } from "../ForksView";
+import { api } from "../../api";
+import { pushTargetItems } from "./pushTargetMenu";
 
 type Props = {
   path: string;
@@ -112,8 +114,14 @@ export function GkToolbar(props: Props) {
     menu.open(anchor(event), items);
   };
 
-  const pushMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    menu.open(anchor(event), [
+  const pushMenu = async (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const at = anchor(event);
+    const target = await api.pushTarget(props.path).catch(() => null);
+    // Several remotes: pick where this branch is pushed (remembered per branch).
+    const choices = target ? pushTargetItems(target, (remote) => props.onPush({ remote, remember: true })) : [];
+    const remoteItems: MenuItem[] = choices.length ? [{ kind: "header", id: "to", label: `Push ${target!.branch} to` }, ...choices, { kind: "separator", id: "to-s" }] : [];
+    menu.open(at, [
+      ...remoteItems,
       { id: "push", label: "Push", icon: "upload", onSelect: () => props.onPush({}) },
       { id: "push-up", label: "Push and set upstream…", onSelect: () => props.onPush({ setUpstream: true }) },
       { id: "push-tags", label: "Push with tags", icon: "tag", onSelect: () => props.onPush({ tags: true }) },

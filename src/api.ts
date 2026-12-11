@@ -122,6 +122,7 @@ import type {
   LandscapeHistory,
   LandscapeScan,
   RepositoryChange,
+  PushTarget,
 } from "./types";
 import { pushToast } from "./toastBus";
 
@@ -474,6 +475,7 @@ async function send<T>(command: string, payload: Record<string, unknown> = {}, o
 export const api = {
   summary: (path: string) => invoke<RepositorySummary>("repository_summary", { path }),
   remotes: (path: string) => invoke<RemoteRecord[]>("repository_remotes", { path }),
+  pushTarget: (path: string) => invoke<PushTarget>("push_target", { path }),
   history: (path: string, limit = 300) => invoke<CommitRecord[]>("repository_history", { path, limit }),
   historyPage: (path: string, cursor: string | null = null, limit = 300) =>
     invoke<HistoryPage>("repository_history_page", { path, cursor, limit }),

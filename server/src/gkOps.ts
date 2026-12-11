@@ -403,7 +403,34 @@ export interface PushOptions {
   tags?: boolean;
   /** Push commits of submodules the pushed commits point to first (on-demand). */
   recurseSubmodules?: boolean;
+  /** With `remote`: push this branch there from now on (branch.<name>.pushRemote);
+   *  the remote it pulls from clears that again. */
+  remember?: boolean;
   streamId?: string | null;
+}
+
+export interface PushTarget {
+  branch: string | null;
+  /** what the branch pulls from, e.g. "origin/main" */
+  upstream: string | null;
+  /** where Push sends it now (a remote name) */
+  pushTo: string | null;
+  remotes: Array<{ name: string; url: string }>;
+}
+
+/** The remotes this branch can be pushed to, and which one Push uses now. */
+export async function pushTarget(inputPath: string): Promise<PushTarget> {
+  const root = await repositoryRoot(inputPath);
+  const branch = (await runGit(root, ["branch", "--show-current"])).stdout.trim() || null;
+  const names = (await runGit(root, ["remote"])).stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const remotes = await Promise.all(names.map(async (name) => ({ name, url: (await runGit(root, ["remote", "get-url", "--push", name])).stdout.trim() })));
+  if (!branch) return { branch, upstream: null, pushTo: null, remotes };
+  const upstream = await runGit(root, ["rev-parse", "--abbrev-ref", `${branch}@{upstream}`]);
+  const upstreamName = upstream.code === 0 ? upstream.stdout.trim() : null;
+  const pushRemote = (await runGit(root, ["config", "--get", `branch.${branch}.pushRemote`])).stdout.trim() || (await runGit(root, ["config", "--get", "remote.pushDefault"])).stdout.trim();
+  const upstreamRemote = upstreamName ? names.filter((name) => upstreamName.startsWith(`${name}/`)).sort((a, b) => b.length - a.length)[0] ?? null : null;
+  const pushTo = pushRemote || upstreamRemote || (names.includes("origin") ? "origin" : names[0] ?? null);
+  return { branch, upstream: upstreamName, pushTo, remotes };
 }
 
 function safeName(value: string, what: string): string {
@@ -433,6 +460,12 @@ export async function push(inputPath: string, options: PushOptions): Promise<Com
   let remote = options.remote ? safeName(options.remote, "remote") : "";
   const upstream = await runGit(root, ["rev-parse", "--abbrev-ref", `${branch}@{upstream}`]);
   const hasUpstream = upstream.code === 0;
+  if (remote && options.remember) {
+    if ((await runGit(root, ["remote", "get-url", remote])).code !== 0) throw invalidError(`there is no remote named ${remote}`);
+    // The remote the branch pulls from needs no pushRemote: clear it.
+    if (hasUpstream && upstream.stdout.trim().startsWith(`${remote}/`)) await runGit(root, ["config", "--unset", `branch.${branch}.pushRemote`]);
+    else await checked(root, ["config", `branch.${branch}.pushRemote`, remote]);
+  }
   // A branch that pushes somewhere else than it pulls from (your fork, set by
   // forkPush.ts or by hand) pushes there, to a branch of its own name.
   const pushRemote = options.remote ? "" : (await runGit(root, ["config", "--get", `branch.${branch}.pushRemote`])).stdout.trim() || (await runGit(root, ["config", "--get", "remote.pushDefault"])).stdout.trim();
