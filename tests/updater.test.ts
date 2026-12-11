@@ -77,6 +77,15 @@ try {
   eq(updater.installKind({ ...process.env, APPIMAGE: "/x/Chrono.AppImage" }), "appimage", "AppImage detected");
   eq(updater.installKind(process.env), "git", "desktop app from a git checkout");
 
+  // Packaged app: the server runs from resources/app.asar.unpacked, and
+  // package.json is only inside resources/app.asar (here a plain folder).
+  const resources = path.join(temp, "resources");
+  fs.mkdirSync(path.join(resources, "app.asar.unpacked"), { recursive: true });
+  fs.mkdirSync(path.join(resources, "app.asar"), { recursive: true });
+  fs.writeFileSync(path.join(resources, "app.asar", "package.json"), JSON.stringify({ version: "1.1.10" }));
+  const unpacked = path.join(resources, "app.asar.unpacked");
+  eq([updater.currentVersion({}, unpacked), updater.currentVersion({ CHRONO_APP_VERSION: "2.0.0" }, unpacked), updater.currentVersion({}, path.join(temp, "nowhere"))], ["1.1.10", "2.0.0", "0.0.0"], "packaged app knows its version (from app.asar or the desktop shell), not 0.0.0");
+
   let check = await updater.checkForUpdate({ force: true });
   eq([check.current, check.latest, check.newer, check.releases.map((release) => release.version)], ["1.0.0", "1.1.0", true, ["1.1.0", "1.0.5"]], "newest stable release found; drafts and pre-releases left out");
   eq(check.release?.notes, "## What's Changed\n* Add a feature\n\n**Full Changelog**: x", "notes without the downloads table");

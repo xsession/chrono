@@ -72,8 +72,24 @@ export interface UpdateResult { message: string; next: "restart" | "quit" | "non
 
 // ------------------------------------------------------------------ versions
 
-export function currentVersion(): string {
-  try { return String(JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8")).version ?? "0.0.0"); } catch { return "0.0.0"; }
+/**
+ * This build's version. A packaged desktop app passes it in
+ * CHRONO_APP_VERSION (electron/main.cjs): there the server runs from
+ * resources/app.asar.unpacked, and package.json is only inside app.asar next
+ * to it, which Electron's Node can still read. Without either, every release
+ * would look newer than "0.0.0".
+ */
+export function currentVersion(env: NodeJS.ProcessEnv = process.env, root: string = projectRoot): string {
+  if (env.CHRONO_APP_VERSION) return env.CHRONO_APP_VERSION;
+  const candidates = [path.join(root, "package.json")];
+  if (path.basename(root) === "app.asar.unpacked") candidates.push(path.join(path.dirname(root), "app.asar", "package.json"));
+  for (const file of candidates) {
+    try {
+      const version = JSON.parse(fs.readFileSync(file, "utf8")).version;
+      if (typeof version === "string" && version) return version;
+    } catch { /* try the next one */ }
+  }
+  return "0.0.0";
 }
 
 /** -1, 0 or 1. Pre-release suffixes sort before the release (1.2.0-beta < 1.2.0). */

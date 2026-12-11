@@ -81,7 +81,7 @@ async function wait(url, child) {
 
 async function launch() {
   backendPort = String(14210 + Math.floor(Math.random() * 1000));
-  backend = spawn(process.execPath, ["--experimental-strip-types", path.join(root(), "server", "index.ts")], { cwd: root(), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CHRONO_PORT: backendPort, CHRONO_HOST: "127.0.0.1", CHRONO_PARENT_PIPE: "1", CHRONO_APP_PACKAGED: app.isPackaged ? "1" : "0", CHRONO_EXEC_PATH: process.execPath }, stdio: ["pipe", "pipe", "pipe"] });
+  backend = spawn(process.execPath, ["--experimental-strip-types", path.join(root(), "server", "index.ts")], { cwd: root(), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", CHRONO_PORT: backendPort, CHRONO_HOST: "127.0.0.1", CHRONO_PARENT_PIPE: "1", CHRONO_APP_PACKAGED: app.isPackaged ? "1" : "0", CHRONO_EXEC_PATH: process.execPath, ...(app.isPackaged ? { CHRONO_APP_VERSION: app.getVersion() } : {}) }, stdio: ["pipe", "pipe", "pipe"] });
   // stdin is a lifeline: closing it asks the backend to shut down (and unload
   // the local AI model). It also closes if this app crashes.
   backend.stdin.on("error", () => {});
