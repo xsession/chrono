@@ -15,6 +15,7 @@ import {
   repositoryRoot,
   runGit,
   type CommitRecord,
+  HISTORY_ALL_REFS,
 } from "./lib/git.ts";
 
 export interface CommitFileChange {
@@ -258,7 +259,7 @@ export async function searchCommits(
   if (commitExact !== null) {
     args.push(commitExact, "--no-walk");
   } else {
-    args.push(revision ?? "--all");
+    args.push(...(revision ? [revision] : HISTORY_ALL_REFS));
   }
   if (messages.length > 1) args.push("--all-match");
   for (const value of messages) args.push(`--grep=${value}`);
@@ -292,7 +293,7 @@ export async function historyQuery(
     `--pretty=format:${COMMIT_FORMAT}`,
     "-n",
     String(limit),
-    "--all",
+    ...HISTORY_ALL_REFS,
     "--date-order",
   ];
   if (request.mode === "message") {
@@ -701,7 +702,7 @@ export async function fileHistory(inputPath: string, request: FileHistoryRequest
     "-n",
     String(Math.min(Math.max(request.limit, 1), 1000)),
   ];
-  if (request.allRefs) args.push("--all");
+  if (request.allRefs) args.push(...HISTORY_ALL_REFS);
   if (request.followRenames) args.push("--follow");
   args.push("--", literalPathspec(file));
   return parseCommits(await checkedStdout(root, args));
@@ -805,7 +806,7 @@ export async function contributors(inputPath: string, maxCommits: number): Promi
   const clamped = Math.min(Math.max(maxCommits, 1), 100_000);
   const output = await checkedStdout(inputPath, [
     "log",
-    "--all",
+    ...HISTORY_ALL_REFS,
     `-n${clamped}`,
     "--date=iso-strict",
     "--format=%an%x1f%ae%x1f%aI%x1e",

@@ -106,7 +106,7 @@ export function LineStagingDiff({ repositoryPath, file, initialSide, liveKey, on
 
   const apply = async (mode: LineMode, keys: string[]) => {
     if (!diff || !keys.length) return;
-    if (mode === "discard" && !(await askConfirm("Discard lines", `Discard ${keys.length} changed line${keys.length === 1 ? "" : "s"} from ${file} in the working tree? This cannot be undone.`, { confirm: "Discard", danger: true }))) return;
+    if (mode === "discard" && !(await askConfirm("Discard lines", `Discard ${keys.length} changed line${keys.length === 1 ? "" : "s"} from ${file} in the working tree? Chrono keeps a copy you can restore.`, { confirm: "Discard", danger: true }))) return;
     const byHunk = new Map<number, number[]>();
     for (const item of keys) {
       const [h, i] = item.split(":").map(Number);

@@ -123,6 +123,7 @@ import type {
   LandscapeScan,
   RepositoryChange,
   PushTarget,
+  SafetyNote, SafetySnapshot, SafetyRestoreResult, FixItFix, FixItProblem, FixItResult,
 } from "./types";
 import { pushToast } from "./toastBus";
 
@@ -166,7 +167,7 @@ const READ_ROUTES = new Set([
   "commit_file_diff", "list_tags", "reference_groups", "working_tree_diff", "unstaged_file_diff", "list_tree",
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
-  "repository_operation_state", "undo_state", "last_commit_message", "commit_offset", "diff_commit_files",
+  "repository_operation_state", "undo_state", "safety_list", "last_commit_message", "commit_offset", "diff_commit_files",
   "submodule_tree", "submodule_detached_plan", "file_diff_side", "stash_files", "stash_file_diff", "commit_signatures", "search_advanced",
   "fork_point", "predict_conflicts", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
   "landscape_recent", "fork_tree",
@@ -344,6 +345,9 @@ export const repositoryGitStamp = (path: string): number => gitStamps.get(path) 
 /** True while the server watches `path` by file events, so an unchanged stamp means an unchanged repository. */
 export const repositoryVouched = (path: string): boolean => vouched.has(path);
 
+/** Sent on window when an action kept a safety snapshot. */
+export type SafetyEvent = { path: string; note: SafetyNote };
+
 async function invoke<T>(command: string, payload: Record<string, unknown> = {}, ownSignal?: AbortSignal): Promise<T> {
   const repo = typeof payload.path === "string" ? payload.path : "";
   if (repo && REMEMBERED_ROUTES.has(command)) {
@@ -372,7 +376,11 @@ async function invoke<T>(command: string, payload: Record<string, unknown> = {},
     return promise;
   }
   try {
-    return await send<T>(command, payload, ownSignal);
+    const result = await send<T>(command, payload, ownSignal);
+    // The action kept a copy of what it threw away: the app offers to restore it.
+    const safety = (result as { safety?: SafetyNote } | null)?.safety;
+    if (safety && repo && typeof window !== "undefined") window.dispatchEvent(new CustomEvent<SafetyEvent>("chrono:safety", { detail: { path: repo, note: safety } }));
+    return result;
   } finally {
     if (!READ_ROUTES.has(command) && !OTHER_READS.has(command)) {
       // A write: to one repository, or (settings, connections) to anything.
@@ -584,6 +592,12 @@ export const api = {
   redo: (path: string) => invoke<string>("redo_action", { path }),
   lastCommitMessage: (path: string) => invoke<string>("last_commit_message", { path }),
   /** `submodules` (with "all"): also reset the changed submodules to their recorded commits. */
+  safetySnapshots: (path: string) => invoke<SafetySnapshot[]>("safety_list", { path }),
+  restoreSafety: (path: string, id: string, replace = false) => invoke<SafetyRestoreResult>("safety_restore", { path, id, replace }),
+  deleteSafety: (path: string, id: string) => invoke<void>("safety_delete", { path, id }),
+  /** What went wrong in a failed action (or, with null, what is wrong in the repository) and how to fix it. */
+  diagnose: (path: string, error: string | null) => invoke<FixItProblem[]>("fixit_diagnose", { path, error }),
+  applyFix: (path: string, fix: Pick<FixItFix, "id" | "label" | "params">, streamId: string | null) => invoke<FixItResult>("fixit_apply", { path, fix: fix.id, label: fix.label, params: fix.params, streamId }),
   discard: (path: string, files: string[] | "all", submodules = false) =>
     invoke<CommandResult>("discard_paths", files === "all" ? { path, all: true, submodules } : { path, files }),
   branchAction: (path: string, request: BranchActionRequest) => invoke<CommandResult>("branch_action", { path, ...request }),

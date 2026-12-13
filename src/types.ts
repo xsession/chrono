@@ -578,6 +578,25 @@ export type CommitOptions = {
   identity?: { name: string; email: string } | null;
 };
 
+/** Uncommitted work copied before an action threw it away (server: snapshots.ts). */
+export type SafetySnapshot = {
+  id: string;
+  label: string;
+  at: string;
+  kind: "files" | "stash";
+  count: number;
+  files: string[];
+  skipped: string[];
+  submodules: Array<{ path: string; snapshot: string | null; branch: string | null; commit: string }>;
+};
+/** What an action that kept a snapshot reports with its result. */
+export type SafetyNote = { id: string; label: string; count: number; skipped: string[] };
+export type SafetyRestoreResult = { status: "restored" | "conflicts" | "needs_replace"; message: string; files: string[] };
+
+export type FixItFix = { id: string; label: string; steps: string[]; params: Record<string, string>; retry: boolean };
+export type FixItProblem = { id: string; title: string; cause: string; severity: "error" | "warning" | "info"; fixes: FixItFix[] };
+export type FixItResult = { message: string; after?: { fix: string; params: Record<string, string> } };
+
 export type UndoState = {
   canUndo: boolean;
   canRedo: boolean;

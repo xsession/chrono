@@ -13,6 +13,8 @@ type Props = {
   section: WorkflowSection;
   repositoryPath: string;
   onRun: (request: WorkflowRequest) => Promise<CommandResult>;
+  onCheckProblems: () => void;
+  onSafetySnapshots: () => void;
   onOpenWorktree?: (path: string) => void | Promise<void>;
   operationLocked?: boolean;
 };
@@ -33,7 +35,7 @@ function b64encode(value: string): string {
   return btoa(binary);
 }
 
-export function WorkflowPanel({ section, repositoryPath, onRun, onOpenWorktree, operationLocked = false }: Props) {
+export function WorkflowPanel({ section, repositoryPath, onRun, onOpenWorktree, onCheckProblems, onSafetySnapshots, operationLocked = false }: Props) {
   const [output, setOutput] = useState("No command has run yet.");
   const [busy, setBusy] = useState<string | null>(null);
   const [worktreePath, setWorktreePath] = useState("");
@@ -273,7 +275,7 @@ export function WorkflowPanel({ section, repositoryPath, onRun, onOpenWorktree, 
                   <code title={stash.message}>{openStash === stash.ref ? "▾" : "▸"} {stash.ref} · {stash.message}</code>
                   <span className="ux-card-actions wrap" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
                     <button className="ux-refs-action" disabled={operationLocked || busy !== null} onClick={() => void run("stash_apply", [stash.ref]).then(() => refreshSection()).catch(() => undefined)}>Apply</button>
-                    <button className="ux-refs-action ux-refs-action--danger" disabled={operationLocked || busy !== null} onClick={async () => { if (await askConfirm("Drop stash", `Drop ${stash.ref}? This cannot be undone.`, { confirm: "Drop", danger: true })) void run("stash_drop", [stash.ref]).then(() => { setOpenStash(null); return refreshSection(); }).catch(() => undefined); }}>Drop</button>
+                    <button className="ux-refs-action ux-refs-action--danger" disabled={operationLocked || busy !== null} onClick={async () => { if (await askConfirm("Drop stash", `Drop ${stash.ref}? Chrono keeps a copy in Safety snapshots for 30 days.`, { confirm: "Drop", danger: true })) void run("stash_drop", [stash.ref]).then(() => { setOpenStash(null); return refreshSection(); }).catch(() => undefined); }}>Drop</button>
                   </span>
                 </div>)}
                 {!stashes.length && <span className="ux-help-text">No stashes.</span>}
@@ -285,6 +287,18 @@ export function WorkflowPanel({ section, repositoryPath, onRun, onOpenWorktree, 
 
         {section === "recovery" && (
           <div className="ux-workflow-cards">
+            <article className="ux-task-card">
+              <span className="ux-card-icon"><Icon name="check" /></span>
+              <h3>Check for problems</h3>
+              <p>Looks for submodule commits nobody else can fetch, shallow histories and locks left by a crash, and offers to fix them.</p>
+              <button className="ux-primary-button" onClick={onCheckProblems}>Check now</button>
+            </article>
+            <article className="ux-task-card">
+              <span className="ux-card-icon"><Icon name="undo" /></span>
+              <h3>Safety snapshots</h3>
+              <p>Uncommitted work Chrono copied before discarding, cleaning or resetting it. Restore it from here.</p>
+              <button className="ux-button" onClick={onSafetySnapshots}>Show snapshots</button>
+            </article>
             <article className="ux-task-card">
               <span className="ux-card-icon"><Icon name="history" /></span>
               <h3>Reflog</h3>
@@ -313,7 +327,7 @@ export function WorkflowPanel({ section, repositoryPath, onRun, onOpenWorktree, 
               <p>TortoiseGit "Clean up": preview or delete untracked files. The dry run lists what would be removed without touching anything.</p>
               <div className="ux-card-actions wrap">
                 <button className="ux-button" disabled={busy !== null} onClick={() => void runDirect("Dry-run clean", async () => (await api.cleanUntracked(repositoryPath, true)).stdout || "Nothing to clean.")}>Dry run (list only)</button>
-                <button className="ux-danger-button" disabled={operationLocked || busy !== null} onClick={async () => { if (await askConfirm("Clean untracked files", "Delete all untracked files in this repository? This cannot be undone.", { confirm: "Delete", danger: true })) void runDirect("Clean untracked", async () => (await api.cleanUntracked(repositoryPath, false)).stdout || "Untracked files removed."); }}>Clean (delete)</button>
+                <button className="ux-danger-button" disabled={operationLocked || busy !== null} onClick={async () => { if (await askConfirm("Clean untracked files", "Delete all untracked files in this repository? Chrono keeps a copy you can restore (files over 100 MB are not copied).", { confirm: "Delete", danger: true })) void runDirect("Clean untracked", async () => (await api.cleanUntracked(repositoryPath, false)).stdout || "Untracked files removed."); }}>Clean (delete)</button>
               </div>
             </article>
             <article className="ux-task-card wide">

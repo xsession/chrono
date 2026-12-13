@@ -362,7 +362,7 @@ export function RefsBrowser({ repositoryPath, headSha, onCheckout, onCheckoutRem
             {stashes.map((stash) => {
               const busyKey = `stash:${stash.ref}`;
               const stashAction = async (operation: "stash_pop" | "stash_apply" | "stash_drop") => {
-                if (operation === "stash_drop" && !(await askConfirm("Drop stash", `Drop ${stash.ref}? This cannot be undone.`, { confirm: "Drop", danger: true }))) return;
+                if (operation === "stash_drop" && !(await askConfirm("Drop stash", `Drop ${stash.ref}? Chrono keeps a copy in Safety snapshots for 30 days.`, { confirm: "Drop", danger: true }))) return;
                 setBusy(busyKey);
                 try {
                   const result = await api.workflow(repositoryPath, { operation, args: [stash.ref] });

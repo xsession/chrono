@@ -66,6 +66,9 @@ export async function withLiveOutput<T>(label: string, run: (streamId: string) =
   }
 }
 
+/** Closes the cards of failed operations (the Fix-it dialog shows their text itself). */
+export function closeFailedOutput(): void { sessions = sessions.filter((session) => session.state !== "failed"); emit(); }
+
 export function LiveOutputHost() {
   const [items, setItems] = useState<Session[]>([]);
   useEffect(() => { const listener: Listener = (next) => setItems(next); listeners.add(listener); return () => { listeners.delete(listener); }; }, []);

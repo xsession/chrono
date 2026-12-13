@@ -733,7 +733,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
                   { id: "pop", label: "Pop stash", icon: "pop", disabled: busy, onSelect: () => run(`Pop ${stash.ref}`, () => api.workflow(repositoryPath, { operation: "stash_pop", args: [stash.ref] })) },
                   { id: "branch", label: "Create branch from stash commit", icon: "branch", disabled: busy, onSelect: () => createBranchAt(stash.target, stash.ref) },
                   { kind: "separator", id: "s" },
-                  { id: "drop", label: "Delete stash", icon: "trash", danger: true, disabled: busy, onSelect: async () => { if (await askConfirm("Delete stash", `Drop ${stash.ref} (“${stash.message}”)? This cannot be undone from Chrono.`, { confirm: "Delete", danger: true })) await run(`Drop ${stash.ref}`, () => api.workflow(repositoryPath, { operation: "stash_drop", args: [stash.ref] })); } },
+                  { id: "drop", label: "Delete stash", icon: "trash", danger: true, disabled: busy, onSelect: async () => { if (await askConfirm("Delete stash", `Drop ${stash.ref} (“${stash.message}”)? Chrono keeps a copy in Safety snapshots for 30 days.`, { confirm: "Delete", danger: true })) await run(`Drop ${stash.ref}`, () => api.workflow(repositoryPath, { operation: "stash_drop", args: [stash.ref] })); } },
                 ], stash.ref)}>
                 <Icon name="stash" />
                 <span className="gk-ref-name">{stash.message}</span>

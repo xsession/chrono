@@ -152,7 +152,7 @@ async function checkedOutHead(dir: string): Promise<string | null> {
 
 /** Walks gitlinks recursively (parallel per level) without the
  *  per-submodule dirty scan `git submodule status --recursive` performs. */
-async function walkGitlinks(root: string): Promise<Array<Gitlink & { head: string | null }>> {
+export async function walkGitlinks(root: string): Promise<Array<Gitlink & { head: string | null }>> {
   const all: Array<Gitlink & { head: string | null }> = [];
   const visit = async (repoRelative: string | null, depth: number): Promise<void> => {
     if (depth > 32) return;
@@ -615,7 +615,7 @@ function pushError(stderr: string): string {
 /** `.gitmodules` of one repository, keyed by submodule path. */
 type ModulesFile = Map<string, { name: string; branch: string | null; url: string | null }>;
 
-async function readModulesFile(repoAbsolute: string): Promise<ModulesFile> {
+export async function readModulesFile(repoAbsolute: string): Promise<ModulesFile> {
   const output = await runGit(repoAbsolute, ["config", "-f", ".gitmodules", "--get-regexp", "^submodule\\."]);
   const byName = new Map<string, { path?: string; branch?: string; url?: string }>();
   for (const line of output.stdout.split("\n")) {

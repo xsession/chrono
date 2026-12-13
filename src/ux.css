@@ -4056,6 +4056,9 @@ button.ux-refs-row:disabled { opacity: .55; cursor: default; }
   font-size: 13px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
+.ux-toast.has-action { display: flex; align-items: center; gap: 8px; }
+.ux-toast.has-action > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ux-toast.has-action > button { flex: none; }
 .ux-toast.is-success { border-left: 3px solid #3fb950; }
 .ux-toast.is-error { border-left: 3px solid #f85149; }
 .ux-toast.is-warn { border-left: 3px solid #d29922; }

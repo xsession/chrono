@@ -22,6 +22,8 @@ import * as operationState from "./src/operationState.ts";
 import * as rebasePlanner from "./src/rebasePlanner.ts";
 import * as explorer from "./src/explorer.ts";
 import * as gk from "./src/gkOps.ts";
+import * as snapshots from "./src/snapshots.ts";
+import * as fixIt from "./src/fixIt.ts";
 import * as features from "./src/features.ts";
 import * as ai from "./src/ai.ts";
 import * as localLlm from "./src/localLlm.ts";
@@ -121,7 +123,7 @@ const READ_ROUTES = new Set([
   "commit_file_diff", "list_tags", "reference_groups", "working_tree_diff", "unstaged_file_diff", "list_tree",
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
-  "repository_operation_state", "undo_state", "last_commit_message", "commit_offset", "diff_commit_files",
+  "repository_operation_state", "undo_state", "safety_list", "last_commit_message", "commit_offset", "diff_commit_files",
   "submodule_tree", "submodule_detached_plan", "ci_runs", "ci_latest", "ci_jobs", "ci_log", "ci_workflows", "lfs_status", "lfs_check", "lfs_locks", "repository_trust", "file_diff_side", "stash_files", "stash_file_diff", "commit_signatures", "search_advanced",
   "fork_point", "predict_conflicts", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
   "explorer_list", "explorer_properties", "explorer_diff_files", "explorer_diff_previous", "explorer_file_sides",
@@ -221,6 +223,10 @@ function repositoryRootOf(body: Record<string, unknown>): Promise<string> {
 // ---------------------------------------------------------------------------
 // Command routes (1:1 with the former Tauri commands)
 // ---------------------------------------------------------------------------
+
+/** Runs `run` behind a safety snapshot when it can lose uncommitted work. */
+const aroundRisk = <T>(risky: boolean, where: string, label: string, options: snapshots.GuardOptions, run: () => Promise<T>): Promise<T> =>
+  risky ? snapshots.guarded(where, label, options, run) : run();
 
 type Handler = (body: Record<string, unknown>) => Promise<unknown>;
 
@@ -348,7 +354,11 @@ const routes: Record<string, Handler> = {
   working_tree_diff: (body) => repo.workingTreeDiff(bodyPath(body), str(body.file, "file")),
   unstaged_file_diff: (body) => repo.unstagedFileDiff(bodyPath(body), str(body.file, "file")),
   stage_hunks: (body) => repo.stageHunks(bodyPath(body), str(body.file, "file"), numArray(body.hunks, "hunks")),
-  clean_untracked: (body) => repo.cleanUntracked(bodyPath(body), bool(body.dryRun ?? false, "dryRun")),
+  clean_untracked: (body) => {
+    const dryRun = bool(body.dryRun ?? false, "dryRun");
+    const clean = () => repo.cleanUntracked(bodyPath(body), dryRun);
+    return dryRun ? clean() : snapshots.guarded(bodyPath(body), "Clean untracked files", {}, clean);
+  },
   list_tree: (body) =>
     repo.listTree(bodyPath(body), str(body.revision, "revision"), typeof body.dir === "string" ? body.dir : ""),
   file_at_revision: (body) =>
@@ -370,10 +380,12 @@ const routes: Record<string, Handler> = {
   repository_operation_state: (body) => operationState.repositoryOperationState(bodyPath(body)),
   control_repository_operation: (body) =>
     gk.journaled(bodyPath(body), `${String(body.action).replace(/^./, (c) => c.toUpperCase())} operation`, "keep", () =>
-      operationState.controlRepositoryOperation(
-        bodyPath(body),
-        str(body.action, "action") as operationState.OperationAction,
-      )),
+      // Aborting or skipping drops conflict resolutions already made.
+      aroundRisk(body.action === "abort" || body.action === "skip", bodyPath(body), `${String(body.action).replace(/^./, (c) => c.toUpperCase())} operation`, { quiet: true }, () =>
+        operationState.controlRepositoryOperation(
+          bodyPath(body),
+          str(body.action, "action") as operationState.OperationAction,
+        ))),
 
   stage_paths: (body) => backend.stagePaths(bodyPath(body), strArray(body.files, "files")),
   unstage_paths: (body) => backend.unstagePaths(bodyPath(body), strArray(body.files, "files")),
@@ -430,7 +442,8 @@ const routes: Record<string, Handler> = {
   reset_to_commit: (body) => {
     const mode = body.mode;
     if (mode !== "soft" && mode !== "mixed" && mode !== "hard") throw new AppError("invalid", "reset mode must be soft, mixed or hard");
-    return gk.journaled(bodyPath(body), `Reset ${mode} to ${String(body.revision).slice(0, 8)}`, "keep", () => backend.resetTo(bodyPath(body), str(body.revision, "revision"), mode));
+    return gk.journaled(bodyPath(body), `Reset ${mode} to ${String(body.revision).slice(0, 8)}`, "keep", () =>
+      aroundRisk(mode === "hard", bodyPath(body), `Reset hard to ${String(body.revision).slice(0, 8)}`, {}, () => backend.resetTo(bodyPath(body), str(body.revision, "revision"), mode)));
   },
   delete_branch: (body) =>
     gk.journaled(bodyPath(body), `Delete branch ${String(body.branch)}`, "keep", () => repo.deleteBranch(bodyPath(body), str(body.branch, "branch"), body.force === true)),
@@ -439,7 +452,7 @@ const routes: Record<string, Handler> = {
     const journal = ["cherry_pick", "revert", "checkout_tag", "stash_pop", "continue", "abort", "skip"].includes(request.operation);
     return journal
       ? gk.journaled(bodyPath(body), request.operation.replace(/_/g, " "), "keep", () => backend.runWorkflow(bodyPath(body), request))
-      : backend.runWorkflow(bodyPath(body), request);
+      : aroundRisk(request.operation === "stash_drop", bodyPath(body), `Drop ${request.args[0] ?? "stash"}`, { stash: request.args[0] ?? "" }, () => backend.runWorkflow(bodyPath(body), request));
   },
 
 
@@ -448,8 +461,21 @@ const routes: Record<string, Handler> = {
   undo_action: (body) => gk.undo(bodyPath(body)),
   redo_action: (body) => gk.redo(bodyPath(body)),
   last_commit_message: (body) => gk.lastCommitMessage(bodyPath(body)),
-  discard_paths: (body) =>
-    gk.discard(bodyPath(body), body.all === true ? null : strArray(body.files, "files"), { submodules: body.submodules === true }),
+  discard_paths: async (body) => {
+    const files = body.all === true ? null : strArray(body.files, "files");
+    const label = files === null ? "Discard all changes" : `Discard ${files.length === 1 ? files[0] : `${files.length} files`}`;
+    const atRisk = await snapshots.submodulesAtRisk(bodyPath(body), files, body.submodules === true);
+    return snapshots.guarded(bodyPath(body), label, { paths: files, submodules: atRisk }, () => gk.discard(bodyPath(body), files, { submodules: body.submodules === true }));
+  },
+  // Copies of uncommitted work kept before the actions above (snapshots.ts).
+  safety_list: (body) => snapshots.listSnapshots(bodyPath(body)),
+  safety_restore: (body) => snapshots.restoreSnapshot(bodyPath(body), str(body.id, "id"), body.replace === true),
+  safety_delete: (body) => snapshots.deleteSnapshot(bodyPath(body), str(body.id, "id")),
+  // A failed action (or, without an error, the repository as it is): what is
+  // wrong and the fixes Chrono can run (fixIt.ts).
+  fixit_diagnose: (body) => fixIt.diagnose(bodyPath(body), optStr(body.error)),
+  fixit_apply: (body) => gk.journaled(bodyPath(body), `Fix: ${String(body.label ?? body.fix)}`, "keep", () =>
+    fixIt.applyFix(bodyPath(body), str(body.fix, "fix"), (body.params ?? {}) as Record<string, unknown>, validStreamId(body.streamId))),
   branch_action: (body) =>
     gk.journaled(bodyPath(body), branchActionLabel(body), "keep", () =>
       gk.branchAction(bodyPath(body), {
@@ -530,7 +556,7 @@ const routes: Record<string, Handler> = {
       const item = (raw ?? {}) as Record<string, unknown>;
       return { hunk: num(item.hunk, "selection[].hunk"), lines: numArray(item.lines ?? [], "selection[].lines") };
     });
-    return lineStaging.applyLines(bodyPath(body), str(body.file, "file"), mode, selection, optStr(body.fingerprint));
+    return aroundRisk(mode === "discard", bodyPath(body), `Discard lines of ${String(body.file)}`, { paths: [str(body.file, "file")] }, () => lineStaging.applyLines(bodyPath(body), str(body.file, "file"), mode, selection, optStr(body.fingerprint)));
   },
   stash_files: (body) => gk.stashFiles(bodyPath(body), str(body.ref, "ref")),
   stash_file_diff: (body) => gk.stashFileDiff(bodyPath(body), str(body.ref, "ref"), str(body.file, "file"), body.untracked === true),
@@ -553,8 +579,10 @@ const routes: Record<string, Handler> = {
     };
     const journal = action === "commit" || action === "checkout_revision";
     return journal
-      ? gk.journaled(bodyPath(body), action === "commit" ? (request.amend ? "Amend commit" : "Commit") : "Revert to revision", action === "commit" ? "soft" : "keep", () => explorer.runAction(bodyPath(body), request))
-      : explorer.runAction(bodyPath(body), request);
+      ? gk.journaled(bodyPath(body), action === "commit" ? (request.amend ? "Amend commit" : "Commit") : "Revert to revision", action === "commit" ? "soft" : "keep", () =>
+        aroundRisk(action === "checkout_revision", bodyPath(body), "Revert to revision", { paths: request.files }, () => explorer.runAction(bodyPath(body), request)))
+      // Ignored files are not copied: cleaning only those keeps nothing.
+      : aroundRisk(action === "clean" && !request.dryRun && request.cleanMode !== "ignored", bodyPath(body), "Clean up", { paths: request.files }, () => explorer.runAction(bodyPath(body), request));
   },
   resolve_shell_paths: (body) => explorer.resolveShellPaths(strArray(body.paths, "paths")),
   explorer_properties: (body) => explorer.properties(bodyPath(body), typeof body.file === "string" ? body.file : ""),
@@ -802,7 +830,7 @@ const routes: Record<string, Handler> = {
 
   // ---- Roadmap Tier 3 -------------------------------------------------------
   agent_worktree_create: (body) => features.createAgentWorktree(bodyPath(body), str(body.name, "name"), optStr(body.base) ?? "HEAD", optStr(body.location)),
-  agent_worktree_remove: (body) => features.removeAgentWorktree(bodyPath(body), str(body.worktree, "worktree"), body.deleteBranch === true, body.force === true),
+  agent_worktree_remove: (body) => aroundRisk(body.force === true, str(body.worktree, "worktree"), `Remove worktree ${path.basename(str(body.worktree, "worktree"))}`, { quiet: true }, () => features.removeAgentWorktree(bodyPath(body), str(body.worktree, "worktree"), body.deleteBranch === true, body.force === true)),
   gitflow_config: (body) => features.gitflowConfig(bodyPath(body)),
   gitflow_init: (body) => features.gitflowInit(bodyPath(body), (typeof body.config === "object" && body.config ? body.config : {}) as Partial<features.GitflowConfig>),
   gitflow_start: (body) => gk.journaled(bodyPath(body), `Start ${String(body.type)} ${String(body.name)}`, "keep", () => features.gitflowStart(bodyPath(body), str(body.type, "type") as features.FlowType, str(body.name, "name"), optStr(body.base))),

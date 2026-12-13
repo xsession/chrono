@@ -3,10 +3,14 @@
 
 export type ToastKind = "info" | "success" | "error";
 
+export interface ToastAction { label: string; run: () => void }
+
 export interface Toast {
   id: number;
   message: string;
   kind: ToastKind;
+  /** a button on the toast, e.g. Restore */
+  action?: ToastAction;
 }
 
 type Listener = (toasts: Toast[]) => void;
@@ -19,9 +23,9 @@ function emit(): void {
   for (const listener of listeners) listener(toasts);
 }
 
-export function pushToast(message: string, kind: ToastKind = "info", ttlMs = 5000): number {
+export function pushToast(message: string, kind: ToastKind = "info", ttlMs = 5000, action?: ToastAction): number {
   const id = nextId++;
-  toasts = [...toasts, { id, message, kind }];
+  toasts = [...toasts, { id, message, kind, action }];
   emit();
   if (ttlMs > 0) window.setTimeout(() => dismissToast(id), ttlMs);
   return id;

@@ -208,8 +208,8 @@ function CleanupDialog({ repositoryPath, files, busy, run, onClose }: Props & { 
       <fieldset className="tg-radio-group">
         <legend>Remove</legend>
         <label><input type="radio" checked={mode === "untracked"} onChange={() => setMode("untracked")} />Untracked files only (git clean -d)</label>
-        <label><input type="radio" checked={mode === "ignored"} onChange={() => setMode("ignored")} />Ignored files only (git clean -X)</label>
-        <label><input type="radio" checked={mode === "all"} onChange={() => setMode("all")} />Untracked and ignored files (git clean -x)</label>
+        <label><input type="radio" checked={mode === "ignored"} onChange={() => setMode("ignored")} />Ignored files only (git clean -X); no safety copy is kept of these</label>
+        <label><input type="radio" checked={mode === "all"} onChange={() => setMode("all")} />Untracked and ignored files (git clean -x); only the untracked ones are copied first</label>
       </fieldset>
       <div className="tg-preview">
         <strong>Preview (dry run):</strong>

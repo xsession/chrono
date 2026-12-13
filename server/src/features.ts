@@ -224,7 +224,7 @@ export async function perfStatus(inputPath: string): Promise<PerfStatus> {
     configGet(root, "core.untrackedcache"),
     configGet(root, "index.version"),
     runGit(root, ["count-objects", "-v"]),
-    runGit(root, ["rev-list", "--all", "--count"]),
+    runGit(root, ["rev-list", ...HISTORY_ALL_REFS, "--count"]),
     runGit(null, ["version"]),
     ...PRESET.map(([key]) => configGet(root, key)),
   ]);

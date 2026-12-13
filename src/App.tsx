@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { abandonRepositoryReads, api, getApiConnection, isAbandoned, onRepositoryChange, repositoryGitStamp, repositoryStamp, repositoryVouched, saveApiConnection, touchRepository, watchRepositories } from "./api";
+import { abandonRepositoryReads, api, getApiConnection, isAbandoned, onRepositoryChange, repositoryGitStamp, repositoryStamp, repositoryVouched, saveApiConnection, touchRepository, watchRepositories, type SafetyEvent } from "./api";
 import { Capacitor } from "@capacitor/core";
 import type { SubmodulePushIssue, BranchRecord, CommitRecord, FileChange, ForkStatus, RepositoryOperationAction, RepositoryOperationState, RepositorySummary, Workspace } from "./types";
 import { HISTORY_PAGE_SIZE, addHistoryPage, summarizeHistoryWindow, type HistorySegment } from "./historyWindow";
@@ -28,7 +28,7 @@ import { sagaBus } from "./sagas/bus";
 import { buildSagaHandlers } from "./sagas/registry";
 import { setSagaActions, type SagaActions } from "./sagas/actions";
 import type { SagaResult } from "./sagas/bus";
-import { pushToast, clearToasts } from "./toastBus";
+import { pushToast, clearToasts, dismissToast } from "./toastBus";
 import { GitIntelligencePanel } from "./components/GitIntelligencePanel";
 import { GkToolbar } from "./components/gk/GkToolbar";
 import { GkLeftPanel } from "./components/gk/GkLeftPanel";
@@ -38,13 +38,15 @@ import { LineStagingDiff } from "./components/gk/LineStagingDiff";
 import { FileExplorer } from "./components/explorer/FileExplorer";
 import { DialogHost, askConfirm, askText } from "./components/DialogHost";
 import { PushCheckDialog } from "./components/gk/PushCheckDialog";
+import { FixItDialog, type FixItRequest } from "./components/gk/FixItDialog";
+import { SafetyDialog, restoreSafetySnapshot } from "./components/gk/SafetyDialog";
 import type { GraphExtraAction } from "./components/CommitGraph";
 import type { CloneOptions, CustomCommand, PullMode, PushOptions, UndoState, UpdateCheck } from "./types";
 import { RepoSettings, type SettingsTab } from "./components/settings/RepoSettings";
 import { AgentSessionDialog, CleanupDialog } from "./components/gk/HostingDialogs";
 import { notifyIfHidden } from "./notify";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { LiveOutputHost, withLiveOutput } from "./liveOutput";
+import { LiveOutputHost, closeFailedOutput, withLiveOutput } from "./liveOutput";
 import { LfsView, lfsAutoEnabled, lfsOnOpen } from "./components/LfsView";
 import { CiView } from "./components/CiView";
 import { UpdateDialog, checkNow, checkOnStartup } from "./components/UpdateDialog";
@@ -504,8 +506,27 @@ export default function App() {
     }
   };
 
-  const runRepositoryAction = useCallback(async (label: string, action: () => Promise<unknown>) => {
-    if (!path) return;
+  const [safetyOpen, setSafetyOpen] = useState(false);
+  const [fixIt, setFixIt] = useState<(FixItRequest & { path: string }) | null>(null);
+  // An action kept a copy of the work it threw away: offer to put it back.
+  useEffect(() => {
+    const onSafety = (event: Event) => {
+      const { path: where, note } = (event as CustomEvent<SafetyEvent>).detail;
+      const missing = note.skipped.length ? ` Not copied (over 100 MB): ${note.skipped.slice(0, 3).join(", ")}${note.skipped.length > 3 ? "…" : ""}.` : "";
+      if (!note.id) { pushToast(`${note.label}:${missing}`, "info", 12000); return; }
+      pushToast(`${note.label}: a copy of ${plural(note.count, "file")} was kept.${missing}`, "info", 15000, {
+        label: "Restore",
+        run: () => void restoreSafetySnapshot(where, note.id).then((done) => { if (done && where === path) void refresh(where); }),
+      });
+    };
+    window.addEventListener("chrono:safety", onSafety);
+    return () => window.removeEventListener("chrono:safety", onSafety);
+  }, [path, refresh]);
+
+  /** Runs an action, reports it and refreshes. When it fails and Chrono knows
+   *  why, the Fix-it dialog opens with the plan; a second failure is only reported. */
+  const attempt = useCallback(async (label: string, action: () => Promise<unknown>, again = false): Promise<boolean> => {
+    if (!path) return false;
     setBusy(true);
     setMessage(`${label}…`);
     try {
@@ -513,14 +534,20 @@ export default function App() {
       await refresh(path);
       setMessage(`${label} completed`);
       if (/^(fetch|pull|push|force push|rebase|restack|merge|clone|finish)/i.test(label)) notifyIfHidden(`${label} completed`, path.split(/[\\/]/).pop() ?? path);
+      return true;
     } catch (error) {
+      const message = String(error).replace(/^Error: /, "");
       setMessage(String(error));
-      pushToast(`${label} failed: ${String(error).replace(/^Error: /, "")}`, "error", 9000);
+      const toast = pushToast(`${label} failed: ${message}`, "error", 9000);
+      const problems = again ? [] : await api.diagnose(path, `${label}: ${message}`).catch(() => []);
+      if (problems.length) { dismissToast(toast); closeFailedOutput(); setFixIt({ path, problems, failed: { label, message, retry: () => attempt(label, action, true) } }); }
       await refresh(path).catch(() => undefined);
+      return false;
     } finally {
       setBusy(false);
     }
   }, [path, refresh]);
+  const runRepositoryAction = useCallback(async (label: string, action: () => Promise<unknown>): Promise<void> => { await attempt(label, action); }, [attempt]);
 
   // Working-tree / operation state derived for header pills and panels.
   const conflictCount = changes.filter((change) => change.conflicted).length;
@@ -978,6 +1005,8 @@ export default function App() {
     { id: "refs", title: "Open references browser", category: "Repository", keywords: ["branches", "remotes", "tags", "worktrees", "stashes", "submodules"], disabled: !path, run: () => setView("refs") },
     { id: "stashes", title: "Manage stashes", category: "Repository", disabled: !path, run: () => setView("stashes") },
     { id: "submodule-add", title: "Add submodule…", category: "Repository", keywords: ["submodule", "add", "clone"], disabled: !path || operationActive, run: () => void addSubmoduleFlow(path, runRepositoryAction) },
+    { id: "fix-it", title: "Check for problems and fix them", category: "Repository", keywords: ["fix", "doctor", "repair", "submodule", "shallow", "lock", "help"], disabled: !path, run: () => setFixIt({ path, failed: null, problems: null }) },
+    { id: "safety", title: "Safety snapshots (restore discarded changes)", category: "Repository", keywords: ["undo", "discard", "restore", "recover", "lost", "clean", "reset"], disabled: !path, run: () => setSafetyOpen(true) },
     { id: "recovery", title: "Open recovery & maintenance", category: "Repository", keywords: ["reflog", "fsck", "lfs"], disabled: !path, run: () => setView("recovery") },
     { id: "sidebar", title: sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar", category: "View", shortcut: "Ctrl+B", run: () => setSidebarCollapsed((value) => !value) },
     { id: "cherry", title: "Open UI workbench", category: "Developer", run: () => setView("cherry") }
@@ -1322,7 +1351,7 @@ export default function App() {
             />
           )}
           {path && (view === "worktrees" || view === "stashes" || view === "recovery") && (
-            <WorkflowPanel section={view} repositoryPath={path} operationLocked={operationActive} onOpenWorktree={refresh} onRun={(request) => api.workflow(path, request)} />
+            <WorkflowPanel section={view} repositoryPath={path} operationLocked={operationActive} onOpenWorktree={refresh} onRun={(request) => api.workflow(path, request)} onCheckProblems={() => setFixIt({ path, failed: null, problems: null })} onSafetySnapshots={() => setSafetyOpen(true)} />
           )}
           {view === "cherry" && <CherryParityPanel />}
           </ErrorBoundary>
@@ -1350,6 +1379,10 @@ export default function App() {
           onPush={() => { const options = pushCheck.options; setPushCheck(null); void runPush(options, true); }}
         />
       )}
+      {fixIt && fixIt.path === path && (
+        <FixItDialog key={fixIt.failed?.message ?? "check"} repositoryPath={path} request={fixIt} onClose={() => setFixIt(null)} onChanged={() => void refresh(path)} onOpenHosting={() => openSettings("hosting")} />
+      )}
+      {safetyOpen && path && <SafetyDialog repositoryPath={path} onClose={() => setSafetyOpen(false)} onRestored={() => void refresh(path)} />}
       <DialogHost />
       <FolderPickerHost />
       <LiveOutputHost />
