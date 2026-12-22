@@ -14,9 +14,11 @@ import { AppError, invalidError } from "./lib/errors.ts";
 import { checked, checkedStdout, gitErrorText, hasGitmodules, repositoryRoot, runGit } from "./lib/git.ts";
 import { appendStream, finishStream, runGitStreaming } from "./lib/streams.ts";
 import { predictConflicts } from "./features.ts";
+import { planConflicts, solveAndContinue, solveConflicts, startSubmoduleMerge, type SolvedConflict } from "./conflictSolver.ts";
 import { pushTarget } from "./gkOps.ts";
+import { repositoryOperationState } from "./operationState.ts";
 import { takeSnapshot } from "./snapshots.ts";
-import { initializedSubmodules, readModulesFile, submoduleBulk, walkGitlinks } from "./submodules.ts";
+import { aroundSubmoduleUpdate, detachedPlan, fixDetached, initializedSubmodules, readModulesFile, submoduleBulk, walkGitlinks } from "./submodules.ts";
 
 export interface Fix {
   /** what applyFix runs; "open_hosting" is a screen of the app instead */
@@ -90,8 +92,59 @@ async function behindRemote(root: string, sub: string, retry: boolean): Promise<
   return {
     id: "behind", title, severity: "error",
     cause: `Someone pushed to ${theirs} since you last pulled, and git does not overwrite their commits. ${ahead ? `You have ${plural(ahead, "commit")} that ${ahead === 1 ? "is" : "are"} not there yet.` : "You have nothing new to push."}`,
-    // Rebasing would flatten merge commits: merge first then.
-    fixes: !ahead ? [merge] : merges ? [merge] : [rebase, merge],
+    // A plain rebase would flatten merge commits: merge first then, or replay the merges too.
+    fixes: !ahead ? [merge] : merges ? [merge, { ...rebase, id: "rebase_remote_merges", label: "Put my commits on top, merges included", steps: [`Rebase your ${plural(ahead, "commit")} onto ${theirs}, making your merge commits again`, "Conflicts you solved in those merges can come up again", ...again] }] : [rebase, merge],
+  };
+}
+
+// --- Conflicts of a merge or rebase that have one right answer -------------------
+
+const PLANNED: Record<Exclude<SolvedConflict["how"], "manual">, string> = {
+  current: "take the commit that contains the other", incoming: "take the commit that contains the other", checked_out: "record the merge it has checked out",
+  existing_merge: "use the merge that is already there", merge: "merge both sides inside the submodule", line_endings: "combine both changes, only line endings clash", gitmodules: "keep both sides' submodule entries", resolved_in_file: "stage it, it is resolved already",
+};
+
+async function openConflicts(root: string, sub: string): Promise<Problem | null> {
+  const dir = path.join(root, sub);
+  const state = await repositoryOperationState(dir);
+  if (!state.hasConflicts) return null;
+  const plan = await planConflicts(dir);
+  const solvable = plan.filter((item) => item.solved);
+  const manual = plan.filter((item) => !item.solved);
+  const fixes: Fix[] = [];
+  const steps = solvable.slice(0, 8).map((item) => `${item.path}: ${item.how === "merge" && !/merge cleanly/.test(item.reason) ? item.reason : PLANNED[item.how as keyof typeof PLANNED]}`);
+  if (solvable.length > 8) steps.push(`… and ${solvable.length - 8} more`);
+  if (solvable.some((item) => item.how === "merge")) steps.push("Merges made inside submodules stay on this computer until you push");
+  if (solvable.length && (state.operation === "rebase" || state.operation === "cherryPick")) fixes.push({ id: "solve_continue", label: "Solve and carry on", retry: false, params: { sub }, steps: [...steps, `Continue the ${state.operation === "rebase" ? "rebase" : "cherry-pick"}, and do the same at every stop`, "Stop where only you can decide"] });
+  if (solvable.length) fixes.push({ id: "solve_conflicts", label: `Solve ${plural(solvable.length, "conflict")}`, retry: false, params: { sub }, steps: [...steps, manual.length ? `Leave ${manual.slice(0, 3).map((item) => item.path).join(", ")}${manual.length > 3 ? "…" : ""} to you` : "Stage the result; you look at it and continue"] });
+  for (const item of manual.filter((entry) => entry.canStartMerge)) fixes.push({ id: "start_submodule_merge", label: `Start the merge inside ${item.path}`, retry: false, params: { sub, path: item.path }, steps: [`Merge the two commits in ${item.path}`, "Resolve the files there, as in any repository", "Come back: Chrono records the merged commit here"] });
+  if (!fixes.length) return null;
+  return {
+    id: "conflicts", severity: "error", title: `${plural(plan.length, "conflict")}${sub ? ` in ${sub}` : ""}, ${solvable.length ? `${solvable.length} of which Chrono can solve` : "to be merged inside a submodule"}`,
+    cause: manual.length ? manual.slice(0, 4).map((item) => `${item.path}: ${item.reason}`).join(" ") : "Each of them has one answer that keeps the work of both sides.",
+    fixes,
+  };
+}
+
+// --- Checkouts left behind by a merge or rebase ----------------------------------
+
+async function staleCheckouts(root: string): Promise<Problem | null> {
+  if (!hasGitmodules(root) || (await repositoryOperationState(root)).operation) return null;
+  const behind: string[] = [];
+  for (const link of await walkGitlinks(root)) {
+    if (!link.head || link.stage !== 0 || link.head === link.recorded) continue;
+    const parent = link.parent ? path.join(root, link.parent) : root;
+    if (behind.some((other) => link.path.startsWith(`${other}/`))) continue; // moves with its parent
+    const relative = link.parent ? link.path.slice(link.parent.length + 1) : link.path;
+    // Recorded by the parent's commit (not just staged), and newer than the checkout.
+    if ((await runGit(parent, ["rev-parse", "-q", "--verify", `HEAD:${relative}`])).stdout.trim() !== link.recorded) continue;
+    if ((await runGit(path.join(root, link.path), ["merge-base", "--is-ancestor", link.head, link.recorded])).code === 0) behind.push(link.path);
+  }
+  if (!behind.length) return null;
+  return {
+    id: "stale_checkout", severity: "warning", title: `${plural(behind.length, "submodule")} still ${behind.length === 1 ? "has" : "have"} an older commit checked out`,
+    cause: `A merge, rebase or pull moved ${behind.slice(0, 5).join(", ")}${behind.length > 5 ? "…" : ""} forward in the parent, but not the files on disk. You are building old code, and "stage all" would quietly take the parent back to the old commit.`,
+    fixes: [{ id: "sync_checkouts", label: "Check out the recorded commits", retry: false, params: { subs: behind.join("\n") }, steps: ["Check out the commit the parent records in each", "Put branches back where that loses nothing", "Uncommitted changes stop it, they are never overwritten"] }],
   };
 }
 
@@ -188,21 +241,52 @@ async function shallowHistory(root: string, subs: string[], error: boolean): Pro
 // --- Lock files ---------------------------------------------------------------
 
 const OLD_ENOUGH_MS = 60_000;
+/** Git programs that run for hours or only read: none of them holds a lock of the index or a ref. */
+const HARMLESS = /\b(fsmonitor--daemon|credential[a-z-]*|cat-file|rev-parse|rev-list|for-each-ref|ls-files|ls-tree|ls-remote)\b/;
+
+/** `tasklist` cannot tell what a git.exe is doing or where, so ask for the command lines. */
+export function windowsGitProcesses(json: string): string[] {
+  const parsed = JSON.parse(json.trim() || "[]") as unknown;
+  return (Array.isArray(parsed) ? parsed : [parsed])
+    .map((item) => item as { ProcessId?: number; CommandLine?: string | null })
+    .filter((item) => item.ProcessId && !HARMLESS.test(item.CommandLine ?? ""))
+    .map((item) => `git (process ${item.ProcessId})`);
+}
+
+/** Git processes that stay: Chrono's own quick status calls come and go all the
+ *  time and must not make a dead lock look alive. */
+async function gitProcesses(root: string): Promise<string[]> {
+  let users = await gitProcessesNow(root);
+  for (let look = 0; look < 3 && users.length; look += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const now = new Set(await gitProcessesNow(root));
+    users = users.filter((user) => now.has(user));
+  }
+  return users;
+}
 
 /** Git processes that may be using `root`, or null when that cannot be told apart from others. */
-async function gitProcesses(root: string): Promise<string[]> {
+async function gitProcessesNow(root: string): Promise<string[]> {
   if (process.platform === "linux") {
     const found: string[] = [];
     for (const pid of await fs.readdir("/proc").catch(() => [] as string[])) {
       if (!/^\d+$/.test(pid)) continue;
       const command = (await fs.readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")).split("\0");
       if (!/(^|\/)git(-[a-z-]+)?$/.test(command[0] ?? "")) continue;
+      if (HARMLESS.test(command.slice(1).join(" "))) continue;
       const cwd = await fs.readlink(`/proc/${pid}/cwd`).catch(() => "");
       if (!cwd || `${cwd}/`.startsWith(`${root}/`) || command.some((part) => part === root || part.startsWith(`${root}/`))) found.push(`git ${command.slice(1).find((part) => /^[a-z-]+$/.test(part) && !part.startsWith("-")) ?? ""} (process ${pid})`);
     }
     return found;
   }
   const { execFile } = await import("node:child_process");
+  if (process.platform === "win32") {
+    const query = "ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter \"Name='git.exe'\" | Select-Object ProcessId,CommandLine)";
+    const found = await new Promise<string[] | null>((resolve) => execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], { windowsHide: true, timeout: 15_000 }, (error, stdout) => {
+      try { resolve(error ? null : windowsGitProcesses(stdout)); } catch { resolve(null); }
+    }));
+    if (found) return found;
+  }
   const [program, args] = process.platform === "win32" ? ["tasklist", ["/FI", "IMAGENAME eq git.exe", "/NH"]] as const : ["ps", ["-A", "-o", "comm="]] as const;
   return new Promise((resolve) => execFile(program, [...args], (error, stdout) => {
     if (error) return resolve(["an unknown program"]);
@@ -219,25 +303,80 @@ async function lockInside(root: string, file: string): Promise<{ file: string; a
   return stat?.isFile() ? { file, age: Date.now() - stat.mtimeMs } : null;
 }
 
+const LOCKS = ["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "shallow.lock"];
+
+/** The git folders of all submodules, nested ones too: `modules/a/modules/b`.
+ *  Found on disk, so also when git cannot open the submodule any more. */
+async function moduleFolders(gitDir: string): Promise<string[]> {
+  const found: string[] = [];
+  const visit = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 24 || found.length > 2000) return;
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    if (entries.some((entry) => entry.name === "HEAD" && entry.isFile()) && entries.some((entry) => entry.name === "objects")) {
+      found.push(dir);
+      if (entries.some((entry) => entry.name === "modules" && entry.isDirectory())) await visit(path.join(dir, "modules"), depth + 1);
+      return;
+    }
+    for (const entry of entries) if (entry.isDirectory()) await visit(path.join(dir, entry.name), depth + 1); // names with slashes
+  };
+  await visit(path.join(gitDir, "modules"), 0);
+  return found;
+}
+
+/** Locks on branches (refs/heads/main.lock) stop commits and fetches just the same. */
+async function refLocks(gitDir: string): Promise<string[]> {
+  const names = await fs.readdir(path.join(gitDir, "refs"), { recursive: true }).catch(() => [] as string[]);
+  return names.filter((name) => name.endsWith(".lock")).map((name) => path.join(gitDir, "refs", name));
+}
+
 async function staleLocks(root: string, text: string | null): Promise<Problem[]> {
   const gitDir = path.resolve(root, (await checkedStdout(root, ["rev-parse", "--git-dir"])).trim());
+  const common = path.resolve(root, (await checkedStdout(root, ["rev-parse", "--git-common-dir"])).trim());
+  const folders = [gitDir, ...await moduleFolders(common)];
   const named = text ? [...text.matchAll(/((?:[A-Za-z]:)?[\\/][^'"]*?\.lock)\b/g)].map((match) => match[1]) : [];
-  const candidates = new Set([...named, ...["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "shallow.lock"].map((name) => path.join(gitDir, name))]);
+  const candidates = new Set([...named, ...folders.flatMap((dir) => LOCKS.map((name) => path.join(dir, name))), ...(await Promise.all([common, ...folders.slice(1)].map(refLocks))).flat()]);
   const problems: Problem[] = [];
+  const old: string[] = [];
+  let users: string[] | null = null;
   for (const candidate of candidates) {
     const lock = await lockInside(root, candidate);
-    if (!lock || (!text && lock.age < OLD_ENOUGH_MS)) continue;
+    // One git is using right now elsewhere in the tree is nobody's problem.
+    if (!lock || (lock.age < OLD_ENOUGH_MS && !named.includes(candidate) && (!text || path.dirname(candidate) !== gitDir))) continue;
     const name = path.basename(lock.file);
-    const users = await gitProcesses(root);
+    users ??= await gitProcesses(root);
     const free = !users.length && lock.age >= OLD_ENOUGH_MS;
     if (!free && !text) continue;
+    if (free) old.push(lock.file);
     problems.push({
       id: "lock", severity: "error", title: free ? `A crashed git left ${name} behind` : `Another git program is using this repository`,
       cause: free ? `${lock.file} is ${Math.round(lock.age / 60_000)} minutes old and no git program is using this repository. Until it is gone, git refuses to change anything.` : users.length ? `${users.join(", ")} is still running. Wait for it to finish, then try again.` : `${name} was made ${Math.round(lock.age / 1000)} seconds ago, so something may still be using it. Try again in a minute; if it is still there, Chrono can remove it.`,
       fixes: free ? [{ id: "remove_lock", label: "Remove the lock", retry: Boolean(text), params: { file: lock.file }, steps: [`Check again that no git program is running here`, `Delete ${name} (it holds nothing you need)`, ...(text ? ["Try again"] : [])] }] : [],
     });
   }
-  return problems;
+  if (old.length < 2) return problems;
+  // An interrupted update of many submodules leaves one in each: one fix for all.
+  const where = (file: string) => path.relative(common, file).split(path.sep).join("/").replaceAll("modules/", "");
+  return [{
+    id: "lock", severity: "error", title: `A crashed git left ${old.length} lock files behind`,
+    cause: `${old.slice(0, 6).map(where).join(", ")}${old.length > 6 ? "…" : ""}: none of them is new and no git program is using this repository. Until they are gone, git refuses to change anything there, and commands that go through all submodules stop at them.`,
+    fixes: [{ id: "remove_lock", label: `Remove all ${old.length} locks`, retry: Boolean(text), params: { file: old.join("\n") }, steps: ["Check again that no git program is running here", "Delete the lock files (they hold nothing you need)", ...(text ? ["Try again"] : [])] }],
+  }, ...problems.filter((problem) => !problem.fixes.length)];
+}
+
+// --- Submodules on no branch ------------------------------------------------------
+
+async function detachedSubmodules(root: string): Promise<Problem | null> {
+  if (!hasGitmodules(root)) return null;
+  const all = await detachedPlan(root);
+  const plans = all.filter((plan) => plan.recommended);
+  if (!plans.length) return null;
+  const loose = plans.filter((plan) => plan.action === "keep_branch" || /made on the detached HEAD/.test(plan.detail));
+  return {
+    id: "detached", severity: loose.length ? "warning" : "info",
+    title: `${plural(plans.length, "submodule")} ${plans.length === 1 ? "is" : "are"} on no branch (detached HEAD)`,
+    cause: `git submodule update always leaves them like that. ${loose.length ? `${loose.map((plan) => plan.path).slice(0, 4).join(", ")}${loose.length > 4 ? "…" : ""} ${loose.length === 1 ? "has" : "have"} commits made there that no branch holds: the next update can lose them.` : "Commits you make there would be on no branch, and the next update could lose them."}${all.length > plans.length ? ` ${all.length - plans.length} more fit no branch exactly; decide about those in Submodules → Fix detached HEADs.` : ""}`,
+    fixes: [{ id: "attach_detached", label: plans.length === 1 ? "Put it on its branch" : `Put all ${plans.length} on their branches`, retry: false, params: { subs: plans.map((plan) => plan.path).join("\n") }, steps: [...plans.slice(0, 8).map((plan) => `${plan.path}: ${plan.detail}`), ...(plans.length > 8 ? [`… and ${plans.length - 8} more`] : []), "No file changes: only which branch is checked out"] }],
+  };
 }
 
 // --- Files in the way -----------------------------------------------------------
@@ -255,12 +394,18 @@ export async function diagnose(inputPath: string, error: string | null): Promise
   const root = await repositoryRoot(inputPath);
   const problems: Problem[] = [];
   if (error === null) {
+    const [conflicts, stale] = [await openConflicts(root, ""), await staleCheckouts(root)];
+    if (conflicts) problems.push(conflicts);
+    if (stale) problems.push(stale);
+    const detached = await detachedSubmodules(root);
+    if (detached) problems.push(detached);
     problems.push(...await staleLocks(root, null), ...await submodulePins(root, true, false));
     const shallow = await shallowHistory(root, ["", ...(hasGitmodules(root) ? await initializedSubmodules(root) : [])], false);
     if (shallow) problems.push(shallow);
     const rank = { error: 0, warning: 1, info: 2 };
     return problems.sort((a, b) => rank[a.severity] - rank[b.severity]);
   }
+  for (const sub of await mentioned(root, error)) { const found = await openConflicts(root, sub); if (found) problems.push(found); }
   if (LOCK.test(error)) problems.push(...await staleLocks(root, error));
   if (REJECTED.test(error)) for (const sub of await mentioned(root, error)) { const found = await behindRemote(root, sub, true); if (found) problems.push(found); }
   if (STALE.test(error)) problems.push({ id: "stale", severity: "error", title: "The remote branch moved since you last looked", cause: "Someone pushed after your last fetch. Force pushing now would delete their commits, so git stopped. Fetch, look at the new commits in the graph, and force push again only if they really should go.", fixes: [] });
@@ -315,7 +460,7 @@ export async function applyFix(inputPath: string, fix: string, params: Record<st
   };
   let code = 1;
   try {
-    const result = await apply(root, fix, params, run);
+    const result = await apply(root, fix, params, run, streamId ? (line) => appendStream(streamId, `${line}\n`) : () => undefined);
     code = 0;
     return result;
   } finally {
@@ -323,21 +468,58 @@ export async function applyFix(inputPath: string, fix: string, params: Record<st
   }
 }
 
-async function apply(root: string, fix: string, params: Record<string, unknown>, run: (dir: string, args: string[]) => Promise<{ code: number; stderr: string; stdout: string }>): Promise<FixResult> {
+async function apply(root: string, fix: string, params: Record<string, unknown>, run: (dir: string, args: string[]) => Promise<{ code: number; stderr: string; stdout: string }>, log: (line: string) => void): Promise<FixResult> {
   switch (fix) {
+    case "solve_conflicts": {
+      const results = await solveConflicts(await folderOf(root, text(params, "sub")), null, log);
+      const left = results.filter((item) => !item.solved);
+      return { message: `${plural(results.length - left.length, "conflict")} solved and staged. ${left.length ? `Left for you in Conflicts: ${left.slice(0, 5).map((item) => item.path).join(", ")}${left.length > 5 ? "…" : ""}` : "Look at the result, then continue"}` };
+    }
+    case "solve_continue": {
+      const result = await solveAndContinue(await folderOf(root, text(params, "sub")), log);
+      const done = `${plural(result.solved, "conflict")} solved`;
+      if (result.finished) return { message: `${done}, and it ran through to the end` };
+      return { message: result.remaining.length ? `${done}. Stopped: ${result.remaining.slice(0, 3).map((item) => `${item.path}: ${item.reason}`).join(" ")}` : `${done}. Stopped where the plan says to edit` };
+    }
+    case "start_submodule_merge":
+      return { message: await startSubmoduleMerge(await folderOf(root, text(params, "sub")), text(params, "path"), log) };
+    case "attach_detached": {
+      const subs = new Set(text(params, "subs").split("\n"));
+      const results = await fixDetached(root, (await detachedPlan(root)).filter((plan) => plan.recommended && subs.has(plan.path)));
+      for (const result of results) log(`${result.path}: ${result.message}`);
+      const failed = results.filter((result) => result.status === "failed");
+      if (failed.length) throw new AppError("command", failed.map((result) => `${result.path}: ${result.message}`).join("; "));
+      return { message: `${plural(results.filter((result) => result.status === "ok").length, "submodule")} back on a branch` };
+    }
+    case "sync_checkouts": {
+      const subs = text(params, "subs").split("\n");
+      const known = await initializedSubmodules(root);
+      for (const sub of subs) if (!known.includes(sub)) throw invalidError(`${sub} is not a checked-out submodule`);
+      const failed: string[] = [];
+      for (const sub of subs) {
+        const parent = known.filter((other) => sub.startsWith(`${other}/`)).sort((a, b) => b.length - a.length)[0] ?? "";
+        const cwd = path.join(root, parent);
+        const relative = parent ? sub.slice(parent.length + 1) : sub;
+        await aroundSubmoduleUpdate(cwd, [relative], true, () => checked(cwd, ["submodule", "update", "--recursive", "--", relative]), log).catch((error) => failed.push(`${sub}: ${(error as Error).message}`));
+      }
+      if (failed.length) throw new AppError("command", failed.join("; "));
+      return { message: `${plural(subs.length, "submodule")} brought to the recorded commit` };
+    }
     case "rebase_remote":
+    case "rebase_remote_merges":
     case "merge_remote": {
       const dir = await folderOf(root, text(params, "sub"));
       const branch = (await runGit(dir, ["branch", "--show-current"])).stdout.trim();
       if (branch !== text(params, "branch")) throw invalidError(`${text(params, "branch")} is no longer checked out`);
       const theirs = `${text(params, "remote")}/${text(params, "name")}`;
       await checked(dir, ["rev-parse", "--verify", `refs/remotes/${theirs}`]);
-      const args = fix === "rebase_remote" ? ["rebase", "--autostash", theirs] : ["merge", "--autostash", "--no-edit", theirs];
+      const rebasing = fix !== "merge_remote";
+      const args = rebasing ? ["rebase", "--autostash", ...(fix === "rebase_remote_merges" ? ["--rebase-merges"] : []), theirs] : ["merge", "--autostash", "--no-edit", theirs];
       const out = await run(dir, args);
       const conflicts = (await runGit(dir, ["diff", "--name-only", "--diff-filter=U", "-z"])).stdout.split("\0").filter(Boolean);
       if (conflicts.length) throw new AppError("command", `Stopped for conflicts in ${conflicts.slice(0, 5).join(", ")}${conflicts.length > 5 ? "…" : ""}. Resolve them in Conflicts${text(params, "sub") ? ` (open ${text(params, "sub")})` : ""}, continue, then push. Your uncommitted changes come back at the end.`);
       if (out.code !== 0) throw new AppError("command", gitErrorText(out.stderr) || `git ${args[0]} failed`);
-      return { message: fix === "rebase_remote" ? `Your commits are on top of ${theirs}` : `${theirs} is merged in` };
+      return { message: rebasing ? `Your commits are on top of ${theirs}` : `${theirs} is merged in` };
     }
     case "point_url": {
       const sub = text(params, "sub");
@@ -388,12 +570,21 @@ async function apply(root: string, fix: string, params: Record<string, unknown>,
       return { message: `Full history downloaded${done.length > 1 ? ` for ${done.length} repositories` : ""}` };
     }
     case "remove_lock": {
-      const lock = await lockInside(root, text(params, "file"));
-      if (!lock) return { message: "The lock is already gone" };
+      const files = text(params, "file").split("\n");
+      if (!(await Promise.all(files.map((file) => lockInside(root, file)))).some(Boolean)) return { message: "The lock is already gone" };
       const users = await gitProcesses(root);
-      if (users.length || lock.age < OLD_ENOUGH_MS) throw invalidError(`The lock was not removed: ${users.length ? `${users.join(", ")} is running` : "it was just made again, so a git program is using it"}`);
-      await fs.unlink(lock.file);
-      return { message: `Removed ${path.basename(lock.file)}` };
+      if (users.length) throw invalidError(`The lock was not removed: ${users.join(", ")} is running`);
+      const removed: string[] = [];
+      let fresh = 0;
+      for (const file of files) {
+        const lock = await lockInside(root, file); // looked at again right before
+        if (!lock) continue;
+        if (lock.age < OLD_ENOUGH_MS) { fresh += 1; continue; }
+        await fs.unlink(lock.file);
+        removed.push(path.basename(lock.file));
+      }
+      if (fresh && !removed.length) throw invalidError("The lock was not removed: it was just made again, so a git program is using it");
+      return { message: `Removed ${removed.length === 1 ? removed[0] : `${removed.length} lock files`}${fresh ? `; ${fresh} made again just now left alone` : ""}` };
     }
     case "set_aside": {
       const untracked = new Set((await checkedStdout(root, ["ls-files", "--others", "-z"])).split("\0").filter(Boolean));

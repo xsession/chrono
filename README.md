@@ -194,7 +194,8 @@ The Graph view follows GitKraken's layout:
   elsewhere also reload the graph. Only folders git cares about are watched, so
   ignored trees like `node_modules` cost nothing. If the system runs out of
   inotify watches (`fs.inotify.max_user_watches`), Chrono checks `git status`
-  once a second instead.
+  now and then instead (resting 40 times as long as a scan took, at
+  most a minute). A stream of changes is reported ever less often, up to 5 s apart.
 - **Resizable layout:** drag the edges of the branches panel, the commit details
   panel, the Explorer folder tree and every column header (Graph, Commit, Author,
   Date, Changes, SHA, and the Explorer list columns). Double-click an edge to
@@ -637,8 +638,14 @@ These features come from the roadmap in `reports/Git client feature gap analysis
 - **Fork point:** the graph's *Fork* highlight mode dims history from before the current branch left its base.
 - **Diff options:** ignore whitespace, choose the diff algorithm, wrap long lines, and restore a file from a commit (or from the commit before it) using the right-click menu in the commit inspector.
 - **Safety snapshots:** before Chrono discards, cleans, hard resets, reverts a file, drops a stash or aborts a merge, it copies the uncommitted work (staged, unstaged, untracked, and inside submodules) to `refs/chrono/safety`. A *Restore* button appears right after, and *Safety snapshots* (Recovery & tools, or the command palette) lists the rest. Restoring merges, so it also works after new commits, and asks before replacing newer edits. The newest 50 are kept for up to 30 days and are never pushed. Ignored files and files over 100 MB are not copied. If the copy fails, the action does not run. `git config chrono.safetySnapshots false` turns it off.
-- **Fix-it:** when an action fails for a reason Chrono knows, a dialog explains the cause and offers fixes with their steps, then tries the action again. It covers a push rejected because the remote is ahead, uncommitted or untracked files in the way, a missing upstream, a stale lock file, a shallow history, a missing or refused login (opens Hosting connections), and submodule commits that are on no remote or not at the `.gitmodules` URL. Fixes never force push or delete commits. *Check for problems* (Recovery & tools) looks for the lock, shallow and submodule problems without waiting for a failure.
-- **Conflict prediction:** merge, rebase, cherry-pick, revert and drag-and-drop first run a `git merge-tree` dry run. Files that would conflict are listed before anything touches the working tree.
+- **Fix-it:** when an action fails for a reason Chrono knows, a dialog explains the cause and offers fixes with their steps, then tries the action again. It covers a push rejected because the remote is ahead, uncommitted or untracked files in the way, a missing upstream, a stale lock file, a shallow history, a missing or refused login (opens Hosting connections), and submodule commits that are on no remote or not at the `.gitmodules` URL. Fixes never force push or delete commits. *Check for problems* (Recovery & tools) looks for the lock, shallow and submodule problems (also submodules left on an older commit after a merge, lock files stuck in nested submodules, and submodules on a detached HEAD; each has one fix for all of them) without waiting for a failure.
+- **Conflict solver:** when a merge, rebase or cherry-pick stops, Chrono solves the conflicts that have one answer (*Solve N for me* in the Conflict Center, or Fix-it) and leaves the rest to you.
+  - Submodule both sides moved: takes the commit that contains the other, uses a merge that already exists, or merges the two *inside* the submodule, through any number of nested levels. Missing commits are fetched and shallow submodules deepened first.
+  - A submodule that went back on one side (a rollback, rewritten history) is never decided for you.
+  - If files conflict inside the submodule, *Start the merge inside the submodule* opens it there; the result is then recorded in the parent.
+  - Files: line-ending-only clashes, `.gitmodules` setting by setting, and conflicts you resolved before (git's `rerere`, switched on for a repository when you first use the solver, unless you set `rerere.enabled` yourself).
+  - *Solve and carry on* does this at every stop of a rebase. Nothing is pushed.
+- **Conflict prediction:** merge, rebase, cherry-pick, revert and drag-and-drop first run a `git merge-tree` dry run. Files that would conflict are listed before anything touches the working tree. A rebase is rehearsed commit by commit (git 2.40+, up to 200 commits).
 - **Branch cleanup:** finds branches that were merged, squash- or rebase-merged, whose upstream was deleted, or that are stale. They can be archived under `refs/chrono/archive` (restorable from Settings) or deleted, and both can be undone.
 - **Stacked branches:** each branch can have a parent, stored as `branch.<name>.chronoParent`. "Create stacked branch" makes a new branch on top of another. "Restack" rebases the whole stack with `rebase --update-refs` from its tip. The parent is also the default base for pull requests.
 - **Pull requests and CI:**

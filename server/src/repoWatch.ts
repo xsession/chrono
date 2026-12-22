@@ -13,7 +13,16 @@
 //    change: the graph needs reloading too). Submodule git directories are
 //    watched for HEAD and index.
 // If the system runs out of inotify watches, or the tree is huge, the watcher
-// falls back to comparing `git status` once a second.
+// falls back to comparing `git status` now and then (the git directories are
+// still watched when only the tree is too large).
+//
+// Staying idle matters as much as being quick, above all on Windows, where
+// every status of a repository with submodules starts a process for each:
+//  • Windows also reports reads (last-access times), Chrono's own `git status`
+//    included. A "change" event therefore counts only when the file's size,
+//    time or mode really moved, or one scan would set off the next for ever.
+//  • A program that keeps writing (a log, a build) is followed less and less
+//    often, up to MAX_GAP_MS apart; a single edit is still reported at once.
 //
 // Clients long-poll: waitForChange(path, since) resolves as soon as the
 // version passes `since` (or after a timeout with the same version).
@@ -24,7 +33,13 @@ import path from "node:path";
 import { STATUS_ARGS, outsideRequest, repositoryRoot, runGit } from "./lib/git.ts";
 
 const SETTLE_MS = 80;            // coalesce bursts of events (an editor save, a checkout)
+const QUIET_MS = 2000;           // changes closer together than this are a stream: slow down
+const PROMPT_CHANGES = 3;        // …after this many
+const PROMPT_GIT_CHANGES = 12;
+const MAX_GAP_MS = 5000;         // …to at most this far apart
 const POLL_MS = 1000;            // fallback when events are unavailable
+const POLL_REST = 40;            // rest this many times as long as a scan took (about 2.5% busy)
+const POLL_MAX_MS = 60_000;
 const IDLE_MS = 60_000;          // drop a watcher nobody has asked about for this long
 const MAX_DIRECTORIES = 40_000;  // beyond this, polling is cheaper than watching
 const WAIT_TIMEOUT_MS = 25_000;
@@ -55,6 +70,12 @@ class RepositoryWatch {
   private pollSignature = "";
   private polling = false;
   private closed = false;
+  private streak = 0;
+  private notifiedAt = 0;
+  private startedAt = Date.now();
+  private stamps = new Map<string, string>();
+  private tick: (() => Promise<void>) | null = null;
+  private tickedAt = 0;
 
   readonly root: string;
   constructor(root: string) { this.root = root; }
@@ -62,14 +83,14 @@ class RepositoryWatch {
   async start(): Promise<void> {
     try {
       const gitDirs = await this.gitDirectories();
+      for (const dir of gitDirs.state) this.watchGitDir(dir.path, dir.base);
       const directories = await this.workingDirectories();
       if (directories.length > MAX_DIRECTORIES) throw Object.assign(new Error("tree too large to watch"), { code: "TOO_MANY" });
-      for (const dir of gitDirs.state) this.watchGitDir(dir.path, dir.base);
       for (const dir of directories) this.watchWorkDir(dir);
       if (this.closed) return;
       this.mode = "events";
-    } catch {
-      this.startPolling();
+    } catch (error) {
+      this.startPolling((error as NodeJS.ErrnoException).code === "TOO_MANY");
     }
     // Tell the clients that are waiting which mode it became (no version
     // change): only a repository watched by events can skip reloads.
@@ -99,11 +120,12 @@ class RepositoryWatch {
   /** `base` is the git directory `dir` belongs to (names are matched relative to it). */
   private watchGitDir(dir: string, base: string): void {
     const prefix = dir === base ? "" : `${path.relative(base, dir).split(path.sep).join("/")}/`;
-    this.addWatcher(dir, (name) => {
+    this.addWatcher(dir, async (name, event) => {
       const relative = prefix + name;
-      if (relative.endsWith(".lock")) return;
+      if (relative.endsWith(".lock") || !(GIT_INDEX.test(relative) || GIT_STATE.test(relative))) return;
+      if (event === "change" && !(await this.reallyChanged(path.join(dir, name)))) return;
       if (GIT_INDEX.test(relative)) this.changed(false);
-      else if (GIT_STATE.test(relative)) {
+      else {
         this.changed(true);
         // New ref folders (refs/heads/feature/…) need their own watcher.
         if (relative.startsWith("refs/")) void this.maybeWatchNewDir(path.join(dir, name), (sub) => this.watchGitDir(sub, base));
@@ -132,11 +154,26 @@ class RepositoryWatch {
   }
 
   private watchWorkDir(dir: string): void {
-    this.addWatcher(dir, (name) => {
+    this.addWatcher(dir, async (name, event) => {
       if (SKIP_DIRS.has(name)) return;
+      if (event === "change" && !(await this.reallyChanged(path.join(dir, name)))) return;
       this.changed(false);
       void this.maybeWatchNewDir(path.join(dir, name), (sub) => this.watchWorkDir(sub));
     });
+  }
+
+  /** Whether a "change" event is about the content (or mode) of the file, not
+   *  about somebody reading it. A folder that is watched reports for itself. */
+  private async reallyChanged(file: string): Promise<boolean> {
+    if (this.watchers.has(file)) return false;
+    const stat = await fs.lstat(file).catch(() => null);
+    if (!stat) { this.stamps.delete(file); return true; }
+    const stamp = `${stat.mtimeMs}:${stat.size}:${stat.mode}:${stat.ino}`;
+    const before = this.stamps.get(file);
+    if (this.stamps.size > 20_000) this.stamps.clear();
+    this.stamps.set(file, stamp);
+    // Not seen before: it changed if that happened since this watcher started.
+    return before === undefined ? Math.max(stat.mtimeMs, stat.ctimeMs) >= this.startedAt - 2000 : before !== stamp;
   }
 
   private async maybeWatchNewDir(candidate: string, add: (dir: string) => void): Promise<void> {
@@ -151,11 +188,11 @@ class RepositoryWatch {
     for (const dir of await walkDirectories(candidate, 2000)) if (!this.watchers.has(dir)) add(dir);
   }
 
-  private addWatcher(dir: string, onName: (name: string) => void): void {
+  private addWatcher(dir: string, onName: (name: string, event: string) => unknown): void {
     if (this.closed || this.watchers.has(dir)) return;
     try {
-      const watcher = watch(dir, { persistent: false }, (_event, name) => {
-        if (name) onName(String(name)); else this.changed(true);
+      const watcher = watch(dir, { persistent: false }, (event, name) => {
+        if (name) void onName(String(name), event); else this.changed(true);
       });
       watcher.on("error", (error: NodeJS.ErrnoException) => {
         watcher.close();
@@ -171,10 +208,12 @@ class RepositoryWatch {
   }
 
   // --- polling fallback -------------------------------------------------------
-  private startPolling(): void {
+  private startPolling(keepWatchers = false): void {
     if (this.closed || this.mode === "poll") return;
-    for (const watcher of this.watchers.values()) watcher.close();
-    this.watchers.clear();
+    if (!keepWatchers) {
+      for (const watcher of this.watchers.values()) watcher.close();
+      this.watchers.clear();
+    }
     this.mode = "poll";
     // The same status call the views use (one git process when they coincide),
     // paced by its own cost: a scan that takes 0.7 s (a superproject on a slow
@@ -182,6 +221,7 @@ class RepositoryWatch {
     const tick = async () => {
       if (this.closed || this.polling) return;
       this.polling = true;
+      if (this.poller) clearTimeout(this.poller);
       const started = Date.now();
       try {
         const status = await outsideRequest(() => runGit(this.root, STATUS_ARGS));
@@ -191,29 +231,42 @@ class RepositoryWatch {
         this.pollSignature = next;
       } finally {
         this.polling = false;
+        this.tickedAt = Date.now();
         if (!this.closed) {
-          this.poller = setTimeout(() => { void tick(); }, Math.min(15_000, Math.max(POLL_MS, (Date.now() - started) * 4)));
+          this.poller = setTimeout(() => { void tick(); }, Math.min(POLL_MAX_MS, Math.max(POLL_MS, (Date.now() - started) * POLL_REST)));
           this.poller.unref?.();
         }
       }
     };
+    this.tick = tick;
     void tick();
   }
+
+  /** Someone looks at the repository again: when polling, scan now. */
+  nudge(): void { if (this.tick && Date.now() - this.tickedAt > POLL_MS) void this.tick(); }
 
   // --- notifications ----------------------------------------------------------
   private changed(git: boolean): void {
     if (this.closed) return;
+    if (!this.settle) this.streak = Date.now() - this.notifiedAt < QUIET_MS ? this.streak + 1 : 0;
+    const urgent = git && !this.pendingGit;
     this.pendingGit ||= git;
-    if (this.settle) return;
+    if (this.settle && !urgent) return;
+    // The first few changes in a row are reported at once, then ever less
+    // often. Commits, checkouts and the like keep their speed for longer.
+    const patience = this.pendingGit ? PROMPT_GIT_CHANGES : PROMPT_CHANGES;
+    const gap = Math.min(MAX_GAP_MS, SETTLE_MS * 2 ** Math.max(0, this.streak - patience));
+    if (this.settle) clearTimeout(this.settle);
     this.settle = setTimeout(() => {
       this.settle = null;
+      this.notifiedAt = Date.now();
       this.version += 1;
       if (this.pendingGit) this.gitVersion += 1;
       this.pendingGit = false;
       const waiters = [...this.waiters];
       this.waiters.clear();
       for (const wake of waiters) wake();
-    }, SETTLE_MS);
+    }, gap);
   }
 
   snapshot(): RepositoryChange {
@@ -293,7 +346,7 @@ export async function waitForChange(inputPath: string, since: number, signal?: A
     root.catch(() => roots.delete(inputPath));
   }
   const entry = watchFor(await root);
-  if (since < 0) { entry.lastUsed = Date.now(); return entry.snapshot(); }
+  if (since < 0) { entry.lastUsed = Date.now(); entry.nudge(); return entry.snapshot(); }
   return entry.wait(since, signal, Math.min(Math.max(timeoutMs, 1000), 60_000));
 }
 

@@ -56,7 +56,12 @@ async function revParse(inputPath: string, revision: string): Promise<string> {
 }
 
 async function repositoryClean(inputPath: string): Promise<boolean> {
-  return (await checkedStdout(inputPath, ["status", "--porcelain=v1", "-z"])).length === 0;
+  // What `git rebase` itself asks for: untracked files and submodules whose
+  // checkout moved or has changes are no obstacle (with many submodules there
+  // is nearly always one), a staged submodule commit is.
+  const unstaged = await checkedStdout(inputPath, ["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all"]);
+  const staged = await checkedStdout(inputPath, ["diff", "--cached", "--name-only", "-z", "--ignore-submodules=none"]);
+  return unstaged.length === 0 && staged.length === 0;
 }
 
 async function supportsUpdateRefs(inputPath: string): Promise<boolean> {

@@ -180,6 +180,8 @@ export type SubmoduleConflictInfo = {
   currentOnlyCount: number;
   incomingOnlyCount: number;
   suggestion: string;
+  /** A side went back from the common ancestor (or was rewritten): "newer" is no advice. */
+  wentBack?: boolean;
 };
 
 export type ConflictKind = "content" | "addAdd" | "currentDeleted" | "incomingDeleted" | "bothDeleted" | "complex";
@@ -593,6 +595,8 @@ export type SafetySnapshot = {
 export type SafetyNote = { id: string; label: string; count: number; skipped: string[] };
 export type SafetyRestoreResult = { status: "restored" | "conflicts" | "needs_replace"; message: string; files: string[] };
 
+/** What the conflict solver does (or would do) with one conflict (server: conflictSolver.ts). */
+export type SolvedConflict = { path: string; how: "current" | "incoming" | "checked_out" | "existing_merge" | "merge" | "line_endings" | "gitmodules" | "resolved_in_file" | "manual"; solved: boolean; reason: string; canStartMerge?: boolean };
 export type FixItFix = { id: string; label: string; steps: string[]; params: Record<string, string>; retry: boolean };
 export type FixItProblem = { id: string; title: string; cause: string; severity: "error" | "warning" | "info"; fixes: FixItFix[] };
 export type FixItResult = { message: string; after?: { fix: string; params: Record<string, string> } };

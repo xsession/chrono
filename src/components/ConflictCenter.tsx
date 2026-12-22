@@ -7,10 +7,12 @@ import type {
   ConflictStage,
   RepositoryOperationKind,
   SubmoduleConflictInfo,
-  SubmoduleConflictSide
+  SubmoduleConflictSide,
+  SolvedConflict
 } from "../types";
 import { api } from "../api";
 import { parseConflictBlocks, replaceConflictBlock } from "../conflictMarkers";
+import { pushToast } from "../toastBus";
 import { Icon } from "./Icon";
 import { baseMarks, resultOrigins, sideMarks, splitLines, type LineMark, type Origin } from "../mergeView";
 
@@ -120,13 +122,17 @@ function SubmoduleSideCard({ side, label, refName, info, checkedOut, recommended
   );
 }
 
-function SubmoduleConflictView({ detail, info, busy, onResolve, onFetch }: {
+function SubmoduleConflictView({ detail, info, plan, busy, onResolve, onFetch, onSolve, onStartMerge }: {
   detail: ConflictFileDetail;
   info: SubmoduleConflictInfo;
   busy: boolean;
   onResolve: (strategy: "current" | "incoming" | "working", checkout: boolean) => void;
   onFetch: () => void;
+  plan: SolvedConflict | undefined;
+  onSolve: () => void;
+  onStartMerge: () => void;
 }) {
+  const newer = info.wentBack ? null : info.relation;
   const [checkout, setCheckout] = useState(true);
   const missing = [info.current, info.incoming].some((side) => side && !side.present);
   const checkedSide = info.checkedOut === info.current?.oid ? "current" : info.checkedOut === info.incoming?.oid ? "incoming" : info.checkedOut === info.base?.oid ? "base" : null;
@@ -145,21 +151,25 @@ function SubmoduleConflictView({ detail, info, busy, onResolve, onFetch }: {
     <div className="ux-sm-conflict">
       <div className="ux-sm-sides">
         <SubmoduleSideCard side="base" label={detail.labels.base} info={info.base} checkedOut={info.checkedOut} recommended={false} />
-        <SubmoduleSideCard side="current" label={detail.labels.current} refName={detail.labels.currentRef} info={info.current} checkedOut={info.checkedOut} recommended={info.relation === "current_ahead"} />
-        <SubmoduleSideCard side="incoming" label={detail.labels.incoming} refName={detail.labels.incomingRef} info={info.incoming} checkedOut={info.checkedOut} recommended={info.relation === "incoming_ahead"} />
+        <SubmoduleSideCard side="current" label={detail.labels.current} refName={detail.labels.currentRef} info={info.current} checkedOut={info.checkedOut} recommended={newer === "current_ahead"} />
+        <SubmoduleSideCard side="incoming" label={detail.labels.incoming} refName={detail.labels.incomingRef} info={info.incoming} checkedOut={info.checkedOut} recommended={newer === "incoming_ahead"} />
       </div>
-      <p className={`ux-sm-suggestion is-${info.relation}`}><Icon name={info.relation === "diverged" || info.relation === "unknown" ? "warning" : "check"} />{info.suggestion}</p>
+      <p className={`ux-sm-suggestion is-${info.wentBack ? "unknown" : info.relation}`}><Icon name={info.wentBack || info.relation === "diverged" || info.relation === "unknown" ? "warning" : "check"} />{info.suggestion}</p>
       {(info.relation === "diverged" || info.relation === "current_ahead" || info.relation === "incoming_ahead") && (
         <div className="ux-sm-lists">
           {list("current", info.currentOnly, info.currentOnlyCount)}
           {list("incoming", info.incomingOnly, info.incomingOnlyCount)}
         </div>
       )}
+      {plan && ["merge", "existing_merge", "checked_out"].includes(plan.how) && <p className="ux-sm-suggestion"><Icon name="check" />{plan.reason}</p>}
+      {plan?.canStartMerge && <p className="ux-sm-suggestion is-diverged"><Icon name="warning" />{plan.reason}</p>}
       <div className="ux-sm-actions">
-        <button type="button" className={`ux-button side-${"current"}${info.relation === "current_ahead" ? " is-recommended" : ""}`} disabled={busy || !detail.current} onClick={() => onResolve("current", checkout)}>
+        {plan?.solved && ["merge", "existing_merge", "checked_out"].includes(plan.how) && <button type="button" className="ux-primary-button" disabled={busy} title="Keeps the commits of both sides. The merge stays on this computer until you push the submodule." onClick={onSolve}>{plan.how === "merge" ? "Merge both inside the submodule" : plan.how === "existing_merge" ? "Use the merge that is already there" : "Record the merge it has checked out"}</button>}
+        {plan?.canStartMerge && <button type="button" className="ux-primary-button" disabled={busy} title="Merges the two commits in the submodule and leaves the conflicting files there for you" onClick={onStartMerge}>Start the merge inside the submodule</button>}
+        <button type="button" className={`ux-button side-${"current"}${newer === "current_ahead" ? " is-recommended" : ""}`} disabled={busy || !detail.current} onClick={() => onResolve("current", checkout)}>
           <i className="ux-side-dot" />Use yours{info.current ? ` · ${info.current.oid.slice(0, 8)}` : ""}
         </button>
-        <button type="button" className={`ux-button side-incoming${info.relation === "incoming_ahead" ? " is-recommended" : ""}`} disabled={busy || !detail.incoming} onClick={() => onResolve("incoming", checkout)}>
+        <button type="button" className={`ux-button side-incoming${newer === "incoming_ahead" ? " is-recommended" : ""}`} disabled={busy || !detail.incoming} onClick={() => onResolve("incoming", checkout)}>
           <i className="ux-side-dot" />Use theirs{info.incoming ? ` · ${info.incoming.oid.slice(0, 8)}` : ""}
         </button>
         <button type="button" className="ux-button" disabled={busy || !info.checkedOut} title="Record the commit the submodule has checked out now (after merging inside it, for example)" onClick={() => onResolve("working", false)}>
@@ -180,6 +190,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
   const [loading, setLoading] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [plan, setPlan] = useState<SolvedConflict[]>([]);
 
   const loadConflicts = useCallback(async (preferred?: string | null) => {
     setLoading(true);
@@ -187,6 +198,8 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     try {
       const next = await api.conflicts(repositoryPath);
       setConflicts(next);
+      // Comes later: with nested submodules it takes a moment to work out.
+      if (next.length) void api.conflictPlan(repositoryPath).then(setPlan).catch(() => setPlan([])); else setPlan([]);
       setSelectedPath((current) => {
         if (preferred && next.some((item) => item.path === preferred)) return preferred;
         if (current && next.some((item) => item.path === current)) return current;
@@ -279,6 +292,40 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     }
   };
 
+  const solvable = plan.filter((item) => item.solved && conflicts.some((conflict) => conflict.path === item.path));
+  const selectedPlan = plan.find((item) => item.path === selectedPath);
+  const solve = async (files: string[]) => {
+    if (pending) return;
+    setPending("solve");
+    setError(null);
+    try {
+      const results = await api.solveConflicts(repositoryPath, files);
+      const left = results.filter((item) => !item.solved);
+      if (results.length > left.length) pushToast(`${results.length - left.length} conflict${results.length - left.length === 1 ? "" : "s"} solved and staged`, "success");
+      await loadConflicts(selectedPath);
+      if (left.length) setError(left.map((item) => `${item.path}: ${item.reason}`).join(" "));
+      await onRepositoryChanged();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setPending(null);
+    }
+  };
+  const startMerge = async (file: string) => {
+    if (pending) return;
+    setPending("start-merge");
+    setError(null);
+    try {
+      pushToast(await api.startSubmoduleMerge(repositoryPath, file), "info", 15000);
+      await loadConflicts(file);
+      await onRepositoryChanged();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setPending(null);
+    }
+  };
+
   const selectedCanEdit = textEditable && detail !== null;
   const hasCurrent = Boolean(detail?.current);
   const hasIncoming = Boolean(detail?.incoming);
@@ -324,6 +371,12 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
           <div><span className="ux-eyebrow">Conflict Center</span><strong>{conflicts.length} unresolved</strong></div>
           <button className="ux-icon-button" onClick={() => void loadConflicts(selectedPath)} title="Refresh conflicts" aria-label="Refresh conflicts"><Icon name="refresh" /></button>
         </header>
+        {solvable.length > 0 && (
+          <div className="ux-conflict-solve">
+            <button type="button" className="ux-primary-button compact" disabled={pending !== null} title={solvable.map((item) => `${item.path}: ${item.reason}`).join("\n")} onClick={() => void solve(solvable.map((item) => item.path))}>{pending === "solve" ? "Solving…" : `Solve ${solvable.length} for me`}</button>
+            <small>Only conflicts with one answer that keeps both sides' work.</small>
+          </div>
+        )}
         <div className="ux-conflict-file-list">
           {conflicts.map((conflict) => (
             <button
@@ -378,6 +431,9 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                 busy={pending !== null}
                 onResolve={(strategy, checkout) => void resolve({ file: detail.path, strategy }, strategy, checkout)}
                 onFetch={() => void fetchSubmodule()}
+                plan={selectedPlan}
+                onSolve={() => void solve([detail.path])}
+                onStartMerge={() => void startMerge(detail.path)}
               />
             ) : (
               <div className="ux-conflict-stages">

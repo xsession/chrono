@@ -14,6 +14,7 @@ import { AppError, statusCodeFor } from "./src/lib/errors.ts";
 import * as backend from "./src/backend.ts";
 import * as commitWriter from "./src/commitWriter.ts";
 import * as conflictCenter from "./src/conflictCenter.ts";
+import * as conflictSolver from "./src/conflictSolver.ts";
 import * as insights from "./src/insights.ts";
 import { invokeServerSaga } from "./src/sagas.ts";
 import { attachTerminalServer } from "./src/terminal.ts";
@@ -39,7 +40,7 @@ import { landscapeRecent } from "./src/landscapeRecent.ts";
 import { waitForChange } from "./src/repoWatch.ts";
 import * as trust from "./src/trust.ts";
 import * as folders from "./src/folders.ts";
-import { currentRequestSignal, repositoryRoot, withAbortSignal, withDiffOptions, type DiffOptions } from "./src/lib/git.ts";
+import { currentRequestSignal, gitFinished, repositoryRoot, withAbortSignal, withDiffOptions, type DiffOptions } from "./src/lib/git.ts";
 import { readStream, validStreamId } from "./src/lib/streams.ts";
 import { rejectReason, type GuardOptions } from "./src/lib/requestGuard.ts";
 import { listPullRequests } from "./src/provider.ts";
@@ -119,7 +120,7 @@ const strList = (value: unknown): string[] => Array.isArray(value) ? value.filte
 const READ_ROUTES = new Set([
   "repository_wait_change",
   "repository_summary", "repository_remotes", "push_target", "repository_history", "repository_history_page", "history_query",
-  "repository_status", "repository_branches", "repository_conflicts", "search_commits", "commit_details",
+  "repository_status", "repository_branches", "repository_conflicts", "conflict_plan", "search_commits", "commit_details",
   "commit_file_diff", "list_tags", "reference_groups", "working_tree_diff", "unstaged_file_diff", "list_tree",
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
@@ -259,6 +260,9 @@ const routes: Record<string, Handler> = {
   repository_conflicts: (body) => conflictCenter.repositoryConflicts(bodyPath(body)),
   conflict_detail: (body) =>
     conflictCenter.conflictDetail(bodyPath(body), str(body.file, "file")),
+  conflict_plan: (body) => conflictSolver.planConflicts(bodyPath(body)),
+  conflict_solve: (body) => gk.journaled(bodyPath(body), "Solve conflicts", "keep", () => conflictSolver.solveConflicts(bodyPath(body), body.files === undefined ? null : strArray(body.files, "files"))),
+  conflict_start_merge: (body) => conflictSolver.startSubmoduleMerge(bodyPath(body), str(body.file, "file")),
   resolve_conflict: (body) =>
     conflictCenter.resolveConflict(bodyPath(body), {
       file: str(body.file, "file"),
@@ -1038,9 +1042,14 @@ async function shutdown(reason: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`Shutting down (${reason})`);
-  setTimeout(() => process.exit(0), 5000).unref(); // never hang on the way out
+  setTimeout(() => process.exit(0), 25_000).unref(); // never hang on the way out
   server.close();
-  await ai.shutdownAi().catch(() => undefined);
+  // Let a running git action finish: cut off, it leaves lock files and
+  // submodules on detached HEADs behind.
+  await Promise.all([
+    gitFinished(20_000),
+    Promise.race([ai.shutdownAi().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 5000).unref())]),
+  ]);
   process.exit(0);
 }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void shutdown(signal));

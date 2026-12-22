@@ -73,6 +73,23 @@ const ignored = waitForChange(repo, quiet.version, undefined, 1000);
 write("node_modules/dep/index.js", "changed\n");
 ok((await ignored).version === quiet.version, "changes in ignored node_modules are not reported");
 
+// Windows reports reads as "change" too: a scan must not set off the next one.
+await sleep(2200);
+const app = path.join(repo, "src/app.ts");
+fs.utimesSync(app, new Date(), fs.statSync(app).mtime); await sleep(2300); // seen once
+const untouched = await waitForChange(repo, -1);
+for (let i = 0; i < 10; i++) { fs.utimesSync(app, new Date(), fs.statSync(app).mtime); await sleep(50); }
+await sleep(300);
+ok((await waitForChange(repo, -1)).version === untouched.version, "access times alone are not a change");
+
+// A program that keeps writing is followed ever less often, but not forgotten.
+const calm = await waitForChange(repo, -1);
+for (let i = 0; i < 50; i++) { write("src/build.log", `${i}\n`); await sleep(100); }
+const noisy = (await waitForChange(repo, -1)).version - calm.version;
+ok(noisy >= 3 && noisy <= 12, `50 writes in 5 s are ${noisy} reports, not 50`);
+const during = await timed("commit while something keeps writing", () => git("commit", "-qm", "three", "--allow-empty"));
+ok(during.git, "and a commit is still seen at once");
+
 // A cancelled wait returns at once.
 const controller = new AbortController();
 const cancelled = waitForChange(repo, (await waitForChange(repo, -1)).version, controller.signal, 20000);

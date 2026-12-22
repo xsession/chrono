@@ -171,6 +171,30 @@ export function outsideRequest<T>(run: () => T): T {
 
 const ABORTED: RawOutput = { stdout: "", stderr: "aborted: the client no longer needs this result", code: 130 };
 
+// Git processes started and not finished yet. Closing the app waits for them:
+// a `submodule update` cut off halfway leaves index.lock files behind, and the
+// submodules it moved are never put back on their branches.
+let running = 0;
+export function gitStarted(): () => void {
+  running += 1;
+  let ended = false;
+  return () => { if (!ended) { ended = true; running -= 1; } };
+}
+
+/** Resolves once no git process has been running for a moment (an action is
+ *  often several in a row), or after `limitMs`. True when it is quiet. */
+export async function gitFinished(limitMs: number, quietMs = 300): Promise<boolean> {
+  const deadline = Date.now() + limitMs;
+  let quietSince = running ? 0 : Date.now();
+  while (Date.now() < deadline) {
+    if (running) quietSince = 0;
+    else if (!quietSince) quietSince = Date.now();
+    else if (Date.now() - quietSince >= quietMs) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return !running;
+}
+
 function execGit(path: string | null, args: string[], extraEnv: Record<string, string>, binary: boolean): Promise<RawOutput> {
   const lane = laneFor(path);
   const read = isReadCommand(args);
@@ -190,12 +214,15 @@ function execGit(path: string | null, args: string[], extraEnv: Record<string, s
         return await new Promise<RawOutput>((resolve) => {
           const startedAt = new Date().toISOString();
           const start = performance.now();
+          const ended = gitStarted();
           execFile("git", spawned, {
             maxBuffer: MAX_BUFFER,
             env,
             signal: controller.signal,
+            windowsHide: true, // no console window (and its host process) per git call
             ...(binary ? { encoding: "buffer" as const } : {}),
           }, (error, stdout, stderr) => {
+            ended();
             const aborted = controller.signal.aborted;
             const code = aborted ? 130 : resolveCode(error);
             const stderrText = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : (stderr ?? "");

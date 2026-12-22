@@ -123,7 +123,7 @@ import type {
   LandscapeScan,
   RepositoryChange,
   PushTarget,
-  SafetyNote, SafetySnapshot, SafetyRestoreResult, FixItFix, FixItProblem, FixItResult,
+  SafetyNote, SafetySnapshot, SafetyRestoreResult, FixItFix, FixItProblem, FixItResult, SolvedConflict,
 } from "./types";
 import { pushToast } from "./toastBus";
 
@@ -163,7 +163,7 @@ export function saveApiConnection(connection: { url: string; token: string }): v
 // Writes are never cancelled.
 const READ_ROUTES = new Set([
   "repository_summary", "repository_remotes", "repository_history", "repository_history_page", "history_query",
-  "repository_status", "repository_branches", "repository_conflicts", "search_commits", "commit_details",
+  "repository_status", "repository_branches", "repository_conflicts", "conflict_plan", "search_commits", "commit_details",
   "commit_file_diff", "list_tags", "reference_groups", "working_tree_diff", "unstaged_file_diff", "list_tree",
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
@@ -416,6 +416,12 @@ export function watchRepositories(paths: string[], active: string): void {
   for (const path of paths) if (path && !watching.has(path)) startWatching(path);
 }
 
+// Back in the window: a repository that can only be polled is scanned now
+// instead of at its next (rare) turn. For the others this costs nothing.
+if (typeof window !== "undefined") window.addEventListener("focus", () => {
+  if (watchedActive && !vouched.has(watchedActive)) void invoke<RepositoryChange>("repository_wait_change", { path: watchedActive, since: -1 }).catch(() => undefined);
+});
+
 function startWatching(path: string): void {
   const controller = new AbortController();
   watching.set(path, controller);
@@ -491,6 +497,10 @@ export const api = {
     invoke<CommitRecord[]>("history_query", { path, ...request }),
   status: (path: string) => invoke<FileChange[]>("repository_status", { path }),
   branches: (path: string) => invoke<BranchRecord[]>("repository_branches", { path }),
+  /** What the solver would do with each conflict; changes nothing. */
+  conflictPlan: (path: string) => invoke<SolvedConflict[]>("conflict_plan", { path }),
+  solveConflicts: (path: string, files?: string[]) => invoke<SolvedConflict[]>("conflict_solve", { path, files }),
+  startSubmoduleMerge: (path: string, file: string) => invoke<string>("conflict_start_merge", { path, file }),
   conflicts: (path: string) => invoke<ConflictFileSummary[]>("repository_conflicts", { path }),
   conflictDetail: (path: string, file: string) => invoke<ConflictFileDetail>("conflict_detail", { path, file }),
   resolveConflict: (path: string, request: ConflictResolutionRequest) =>

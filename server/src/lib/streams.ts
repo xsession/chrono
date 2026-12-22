@@ -4,6 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { recordGitCommand } from "./gitLog.ts";
+import { gitStarted } from "./git.ts";
 import { gitProcessEnv } from "./gitCredentials.ts";
 
 interface Stream { text: string; done: boolean; exitCode: number | null; touched: number }
@@ -67,12 +68,14 @@ function runGitStreamingOnce(cwd: string, args: string[], streamId: string, extr
     const startedAt = new Date().toISOString();
     const start = performance.now();
     appendStream(streamId, `$ git ${args.join(" ")}\n`);
-    const child = spawn("git", ["-C", cwd, ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...gitProcessEnv(cwd), ...extraEnv } });
+    const ended = gitStarted();
+    const child = spawn("git", ["-C", cwd, ...args], { windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...gitProcessEnv(cwd), ...extraEnv } });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (data: Buffer) => { const text = data.toString("utf8"); stdout += text; appendStream(streamId, text); });
     child.stderr.on("data", (data: Buffer) => { const text = data.toString("utf8"); stderr += text; appendStream(streamId, text); });
     const done = (code: number) => {
+      ended();
       recordGitCommand({ args, cwd, exitCode: code, durationMs: performance.now() - start, startedAt, stdoutTail: stdout, stderrTail: stderr });
       resolve({ stdout, stderr, code });
     };

@@ -55,6 +55,8 @@ jobs:
         run: npm run test:stash-history
       - name: Commits through nested submodules
         run: npm run test:nested-commit
+      - name: Conflict solver (nested submodules, rebases)
+        run: npm run test:conflict-solver
       - name: AI assistant settings
         run: npm run test:ai
       - name: Self-hosted and network AI (local mocks)

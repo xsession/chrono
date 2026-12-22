@@ -160,7 +160,8 @@ app.whenReady().then(launch).catch((e) => { dialog.showErrorBox("Chrono failed t
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
 // Ask the backend to stop instead of killing it: on Windows kill() ends it at
 // once, with no chance to unload the local AI model. Quit once it has exited,
-// or after 4 s at the latest.
+// or after 26 s at the latest: it waits up to 20 s for a git action that is
+// still running, because one cut off halfway leaves index.lock files behind.
 let backendStopped = false;
 app.on("before-quit", (event) => {
   quitting = true;
@@ -168,6 +169,6 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   const done = () => { if (backendStopped) return; backendStopped = true; app.quit(); };
   backend.once("exit", done);
-  setTimeout(() => { backend.kill(); done(); }, 4000);
+  setTimeout(() => { backend.kill(); done(); }, 26_000);
   backend.stdin.end();
 });

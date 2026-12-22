@@ -46,7 +46,7 @@ for (const control of ["api.diffRevisions", "api.fileAtRevision", "Previous revi
 for (const control of ["api.listTree", "api.fileAtRevision", "onExport", "jumpTo", "toggleDir"]) {
   must("src/components/RepoBrowser.tsx", control, `repo browser binds ${control}`);
 }
-for (const control of ["api.conflicts", "api.conflictDetail", "api.resolveConflict", "Reset working copy", "Save, stage & next", "Stage working copy & next"]) {
+for (const control of ["api.conflicts", "api.conflictDetail", "api.resolveConflict", "Reset working copy", "Save, stage & next", "Stage working copy & next", "api.conflictPlan", "api.solveConflicts", "api.startSubmoduleMerge"]) {
   must("src/components/ConflictCenter.tsx", control, `conflict center binds ${control}`);
 }
 for (const control of ["onDraftCommit", "Draft with local AI", "draftCommit", "CommitDraftOptions", "draftStyle", "issueReference", "Issue reference", "Conventional", "Plain", "Commit message quality", "Subject ≤ 72 characters", "Offline local draft"]) {

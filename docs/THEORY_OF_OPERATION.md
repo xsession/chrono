@@ -197,7 +197,8 @@ client:
   change: the graph must reload). Submodule git directories are watched for
   `HEAD` and `index`.
 - **Fallback:** if the system runs out of inotify watches, or the tree is
-  huge, it compares `git status` once a second instead.
+  huge, it compares `git status` now and then instead (resting 40 times as long as a scan took, at
+  most a minute). A stream of changes is reported ever less often, up to 5 s apart.
 
 Each repository has a version counter. Clients long-poll with
 `waitForChange(path, since)`, which returns as soon as the version passes
@@ -294,6 +295,13 @@ and a diff that changed since it was shown (refused) are handled explicitly.
 - **Conflict Center** (`server/src/conflictCenter.ts`) reads index stages 1,
   2 and 3 (base, ours, theirs) for each conflicted file, and marks the
   resolution with `git add -A -- <file>`.
+- **Conflict solver** (`server/src/conflictSolver.ts`) decides on objects
+  only: ancestry tests, then `git merge-tree` inside the submodule, with a
+  temporary index to put solved nested submodules into the merged tree. Only a
+  complete solution changes the index, and a submodule's checkout moves only
+  when it is clean and nothing in it could get lost. A side that does not
+  contain the common ancestor went back on purpose or was rewritten; that is
+  left to the user.
 - **Interactive rebase** (`server/src/rebasePlanner.ts`) builds the todo list
   from the planner's table and starts `git rebase -i` with
   `GIT_SEQUENCE_EDITOR` set to a tiny program that writes exactly that list

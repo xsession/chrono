@@ -319,14 +319,17 @@ export default function App() {
     let running = false;
     let queued: boolean | null = null;
     const changed = async (gitChanged: boolean) => {
-      if (running) { queued = (queued ?? false) || gitChanged; return; }
+      // Nobody sees a hidden or minimized window: catch up once it is shown.
+      if (running || document.visibilityState === "hidden") { queued = (queued ?? false) || gitChanged; return; }
       running = true;
       try { await update(gitChanged); } catch { /* shown by the next refresh */ }
       running = false;
       if (queued !== null && !stopped) { const next = queued; queued = null; void changed(next); }
     };
     const unsubscribe = onRepositoryChange((changedPath, gitChanged) => { if (changedPath === target && !stopped) void changed(gitChanged); });
-    return () => { stopped = true; unsubscribe(); };
+    const shown = () => { if (document.visibilityState !== "hidden" && !running && queued !== null) { const next = queued; queued = null; void changed(next); } };
+    document.addEventListener("visibilitychange", shown);
+    return () => { stopped = true; unsubscribe(); document.removeEventListener("visibilitychange", shown); };
   }, [path]);
 
   // Every open tab is watched, not only the one on screen: that is how a tab

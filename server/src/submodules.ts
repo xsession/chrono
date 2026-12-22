@@ -143,7 +143,7 @@ async function gitlinksOf(repo: string): Promise<Array<{ path: string; sha: stri
 /** True when `dir` is itself the top of a checked-out repository (an
  *  uninitialized submodule is an empty folder inside the parent's work tree,
  *  where `git -C dir` would silently answer for the parent). */
-async function checkedOutHead(dir: string): Promise<string | null> {
+export async function checkedOutHead(dir: string): Promise<string | null> {
   const output = await runGit(dir, ["rev-parse", "--show-toplevel", "HEAD"]);
   if (output.code !== 0) return null;
   const [top, head] = output.stdout.trim().split("\n");

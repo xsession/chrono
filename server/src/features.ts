@@ -593,7 +593,11 @@ export async function predictConflicts(inputPath: string, mode: "merge" | "cherr
     if (mode === "cherry-pick") args.push(`--merge-base=${parent}`, ours, theirs);
     else args.push(`--merge-base=${theirs}`, ours, parent);
   } else {
-    if (mode === "rebase") approximate = true; // whole-range approximation of a per-commit replay
+    if (mode === "rebase") {
+      const rehearsed = atLeast(version, 2, 40) ? await rehearseRebase(root, ours, theirs) : null;
+      if (rehearsed) return rehearsed;
+      approximate = true; // whole-range approximation of a per-commit replay
+    }
     args.push(ours, theirs);
   }
   const out = await runGit(root, args);
@@ -607,6 +611,34 @@ export async function predictConflicts(inputPath: string, mode: "merge" | "cherr
     approximate,
     message: out.code === 0 ? "No conflicts expected." : `${files.length} file(s) would conflict${approximate ? " (approximation for rebase)" : ""}.`,
   };
+}
+
+const MAX_REHEARSED = 200;
+
+/** Replays the commits of `branch` onto `onto` one by one, as objects only, up
+ *  to the first conflict. A rebase can conflict where a merge does not (a
+ *  change made and taken back) and the other way round. Null when it cannot
+ *  be told this way: merge commits, a root commit, very many commits. */
+async function rehearseRebase(root: string, branch: string, onto: string): Promise<ConflictPrediction | null> {
+  const range = [`${onto}..${branch}`];
+  const merges = await runGit(root, ["rev-list", "--count", "--merges", ...range]);
+  if (merges.code !== 0 || merges.stdout.trim() !== "0") return null;
+  const listed = await runGit(root, ["rev-list", "--reverse", "--topo-order", "--right-only", "--cherry-pick", `${onto}...${branch}`]);
+  const commits = listed.stdout.split("\n").filter(Boolean);
+  if (listed.code !== 0 || commits.length > MAX_REHEARSED) return null;
+  let tip = (await checkedStdout(root, ["rev-parse", "--verify", `${onto}^{commit}`])).trim();
+  const identity = { GIT_AUTHOR_NAME: "Chrono", GIT_AUTHOR_EMAIL: "chrono@localhost", GIT_COMMITTER_NAME: "Chrono", GIT_COMMITTER_EMAIL: "chrono@localhost" };
+  for (const [index, commit] of commits.entries()) {
+    const out = await runGit(root, ["merge-tree", "--write-tree", "--name-only", "--no-messages", `--merge-base=${commit}^`, tip, commit]);
+    if (out.code !== 0 && out.code !== 1) return null;
+    const [tree, ...files] = out.stdout.split(/\r?\n/).filter((line) => line.trim());
+    if (out.code === 1) {
+      const subject = (await runGit(root, ["log", "-1", "--format=%s", commit])).stdout.trim();
+      return { supported: true, clean: false, files: [...new Set(files)], approximate: false, message: `Commit ${index + 1} of ${commits.length} (${commit.slice(0, 8)} ${subject}) would conflict in ${files.length} file(s).` };
+    }
+    tip = (await checkedStdout(root, ["commit-tree", tree, "-p", tip, "-m", "rehearsal"], identity)).trim();
+  }
+  return { supported: true, clean: true, files: [], approximate: false, message: "No conflicts expected." };
 }
 
 // --- Merged / stale branch cleanup ------------------------------------------

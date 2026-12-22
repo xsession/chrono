@@ -4298,3 +4298,8 @@ button.ux-refs-row:disabled { opacity: .55; cursor: default; }
 /* A side's own changes in its colour. */
 .ux-conflict-stage.side-current .ux-merge-line.is-changed, .ux-conflict-stage.side-current .ux-merge-line.is-added,
 .ux-conflict-stage.side-incoming .ux-merge-line.is-changed, .ux-conflict-stage.side-incoming .ux-merge-line.is-added { background: var(--side-bg); box-shadow: inset 3px 0 0 var(--side); }
+
+/* Conflict Center: conflicts the solver can take over. */
+.ux-conflict-files:has(> .ux-conflict-solve) { grid-template-rows: auto auto minmax(0, 1fr); }
+.ux-conflict-solve { display: grid; align-content: start; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--ux-border); }
+.ux-conflict-solve small { color: var(--ux-text-muted, inherit); opacity: .8; }

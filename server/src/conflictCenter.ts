@@ -10,12 +10,12 @@ import { repositoryOperationState } from "./operationState.ts";
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 
-interface StageEntry {
+export interface StageEntry {
   mode: string;
   oid: string;
 }
 
-interface ConflictEntries {
+export interface ConflictEntries {
   base?: StageEntry;
   current?: StageEntry;
   incoming?: StageEntry;
@@ -65,6 +65,8 @@ export interface SubmoduleConflictInfo {
   currentOnlyCount: number;
   incomingOnlyCount: number;
   suggestion: string;
+  /** A side does not contain the common ancestor: it went back or was rewritten. "Newer" is no advice then. */
+  wentBack?: boolean;
 }
 
 export interface ConflictFileSummary {
@@ -114,7 +116,7 @@ export interface ConflictResolutionResult {
 
 type ConflictMap = Map<string, ConflictEntries>;
 
-async function parseConflicts(inputPath: string): Promise<ConflictMap> {
+export async function parseConflicts(inputPath: string): Promise<ConflictMap> {
   const output = await runGitRaw(inputPath, ["ls-files", "--unmerged", "-z", "--"]);
   if (output.code !== 0) {
     throw new AppError("command", `git ls-files --unmerged: ${output.stderr.trim()}`);
@@ -159,7 +161,7 @@ function stageKind(mode: string): ConflictStage["kind"] {
 async function blobSize(inputPath: string, oid: string): Promise<number> {
   const output = await runGitRaw(inputPath, ["cat-file", "-s", oid]);
   if (output.code !== 0) {
-    throw new (await import("./lib/errors")).AppError(
+    throw new AppError(
       "command",
       `git cat-file -s ${oid}: ${output.stderr.trim()}`,
     );
@@ -281,6 +283,14 @@ async function submoduleConflictInfo(root: string, relative: string, oids: { bas
   if (!info.currentOnlyCount) { info.relation = "incoming_ahead"; info.suggestion = `Theirs is ${n(info.incomingOnlyCount)} ahead of yours and contains all of it: taking theirs loses nothing.`; }
   else if (!info.incomingOnlyCount) { info.relation = "current_ahead"; info.suggestion = `Yours is ${n(info.currentOnlyCount)} ahead of theirs and contains all of it: keeping yours loses nothing.`; }
   else { info.relation = "diverged"; info.suggestion = `Both sides have commits the other lacks (yours ${info.currentOnlyCount}, theirs ${info.incomingOnlyCount}). Taking one side drops the other's commits from this record: merge them inside the submodule, then stage what it has checked out.`; }
+  if (oids.base) {
+    const contained = await Promise.all([current.oid, incoming.oid].map(async (oid) => (await runGit(dir, ["merge-base", "--is-ancestor", oids.base!, oid])).code === 0));
+    if (contained.includes(false)) {
+      if ((await git(["rev-parse", "--is-shallow-repository"]))?.trim() === "true") info.suggestion = "This submodule has only part of its history here, so how the two sides relate is not certain: download the full history first.";
+      else info.suggestion = `${contained[0] ? "Theirs" : contained[1] ? "Yours" : "Both sides"} went back from ${oids.base.slice(0, 8)} (or rewrote the history). If that was on purpose, taking the newer commit undoes it: check why before you choose.`;
+      info.wentBack = true;
+    }
+  }
   return info;
 }
 
