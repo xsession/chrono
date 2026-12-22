@@ -200,3 +200,30 @@ export function fileRows(before: string | null, after: string | null): FileRow[]
   flush();
   return rows;
 }
+
+/** One line of a conflict block to take or leave. `text` keeps its line ending. */
+export type PickRow = { from: "both" | "current" | "incoming"; text: string };
+
+/** The two sides of a conflict block lined up: lines both have once, and in
+ *  each place where they differ one side's lines, then the other's. */
+export function pickRows(current: string, incoming: string, incomingFirst = false): PickRow[] {
+  const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const a = lines(current);
+  const b = lines(incoming);
+  const rows: PickRow[] = [];
+  let ours: PickRow[] = [];
+  let theirs: PickRow[] = [];
+  const flush = () => { rows.push(...(incomingFirst ? [...theirs, ...ours] : [...ours, ...theirs])); ours = []; theirs = []; };
+  for (const op of diffLines(a, b)) {
+    if (op.kind === "equal") { flush(); rows.push({ from: "both", text: a[op.a] }); }
+    else if (op.kind === "delete") ours.push({ from: "current", text: a[op.a] });
+    else theirs.push({ from: "incoming", text: b[op.b] });
+  }
+  flush();
+  return rows;
+}
+
+/** The text the picked rows make, in the order they are shown. */
+export function pickedText(rows: PickRow[], picked: ReadonlySet<PickRow>): string {
+  return rows.filter((row) => picked.has(row)).map((row) => row.text).join("");
+}

@@ -1,6 +1,7 @@
 // Issue #20: line diffs for the merge center.
 import assert from "node:assert/strict";
-import { baseMarks, changedSpan, diffLines, resultOrigins, sideMarks, splitLines } from "../src/mergeView.ts";
+import { parseConflictBlocks, replaceConflictBlock } from "../src/conflictMarkers.ts";
+import { pickRows, pickedText, baseMarks, changedSpan, diffLines, resultOrigins, sideMarks, splitLines } from "../src/mergeView.ts";
 
 let checks = 0;
 const eq = (actual: unknown, expected: unknown, message: string) => { assert.deepEqual(actual, expected, message); checks += 1; console.log(`  ok  ${message}`); };
@@ -46,6 +47,21 @@ const ops = diffLines(big, changed);
 eq([ops.filter((op) => op.kind !== "equal").length, Date.now() - started < 2000], [2, true], "20 000 lines with one change diff quickly");
 const rewritten = diffLines(Array.from({ length: 6000 }, (_, i) => `a${i}`), Array.from({ length: 6000 }, (_, i) => `b${i}`));
 eq(rewritten.filter((op) => op.kind === "delete").length, 6000, "a complete rewrite is reported as replaced without freezing");
+// Picking single lines of a conflict.
+{
+  const text = "top\n<<<<<<< ours\na\nours 1\nours 2\nz\n||||||| base\nold\n=======\na\ntheirs 1\nz\ntheirs 2\n>>>>>>> theirs\nend\n";
+  const [block] = parseConflictBlocks(text);
+  const rows = pickRows(block.current, block.incoming);
+  eq(rows.map((row) => `${row.from}:${row.text.trim()}`), ["both:a", "current:ours 1", "current:ours 2", "incoming:theirs 1", "both:z", "incoming:theirs 2"], "both sides lined up, shared lines once");
+  eq(pickRows(block.current, block.incoming, true).map((row) => row.text.trim()), ["a", "theirs 1", "ours 1", "ours 2", "z", "theirs 2"], "the other side first");
+  const picked = new Set([rows[0], rows[2], rows[3], rows[4]]);
+  eq(replaceConflictBlock(text, 0, { text: pickedText(rows, picked) }), "top\na\nours 2\ntheirs 1\nz\nend\n", "only the picked lines replace the conflict");
+  eq(replaceConflictBlock(text, 0, { text: pickedText(rows, new Set()) }), "top\nend\n", "no line picked leaves all out");
+  const side = (from: string) => pickedText(rows, new Set(rows.filter((row) => row.from === "both" || row.from === from)));
+  eq([side("current"), side("incoming")], [block.current, block.incoming], "all lines of a side give that side exactly");
+  const crlf = pickRows("x\r\ny\r\n", "x\r\n$& $1\r\n");
+  eq(pickedText(crlf, new Set(crlf)), "x\r\ny\r\n$& $1\r\n", "line endings and special characters are kept");
+}
 console.log(`merge view: ${checks} checks passed`);
 // The same highlighting in ordinary diff views (DiffHunks and friends).
 {

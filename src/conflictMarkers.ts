@@ -22,10 +22,12 @@ function joinBoth(first: string, second: string): string {
   return `${first}\n${second}`;
 }
 
-export function replaceConflictBlock(text: string, index: number, choice: ConflictBlockChoice): string {
+/** `choice` is one of the whole-side choices, or the exact text to put there. */
+export function replaceConflictBlock(text: string, index: number, choice: ConflictBlockChoice | { text: string }): string {
   const block = parseConflictBlocks(text)[index];
   if (!block) return text;
-  const replacement = choice === "current" ? block.current
+  const replacement = typeof choice === "object" ? choice.text
+    : choice === "current" ? block.current
     : choice === "incoming" ? block.incoming
     : choice === "bothCurrent" ? joinBoth(block.current, block.incoming)
     : joinBoth(block.incoming, block.current);

@@ -11,9 +11,10 @@ import type {
   SolvedConflict
 } from "../types";
 import { api } from "../api";
-import { parseConflictBlocks, replaceConflictBlock } from "../conflictMarkers";
+import { parseConflictBlocks, replaceConflictBlock, type ConflictBlockChoice } from "../conflictMarkers";
 import { pushToast } from "../toastBus";
 import { Icon } from "./Icon";
+import { ConflictLinePicker } from "./ConflictLinePicker";
 import { baseMarks, resultOrigins, sideMarks, splitLines, type LineMark, type Origin } from "../mergeView";
 
 type Props = {
@@ -235,6 +236,10 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
 
   const markerBlocks = useMemo(() => parseConflictBlocks(mergedText), [mergedText]);
   const backdropRef = useRef<HTMLPreElement>(null);
+  // The conflict whose lines are being picked one by one. Once it is resolved
+  // the next one takes its place in the list, so the picker moves on to it.
+  const [picking, setPicking] = useState<number | null>(null);
+  useEffect(() => setPicking(null), [repositoryPath, selectedPath]);
   const [resultView, setResultView] = useState<"edit" | "preview">(() => (localStorage.getItem("chrono.merge.view") === "preview" ? "preview" : "edit"));
   const chooseResultView = (view: "edit" | "preview") => { setResultView(view); localStorage.setItem("chrono.merge.view", view); };
   // What each side changed against the base (issue #20).
@@ -269,7 +274,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     && !detail!.workingTruncated
     && [detail!.base, detail!.current, detail!.incoming].filter(Boolean).every((stage) => stage!.kind === "blob" && !stage!.binary && !stage!.truncated);
 
-  const applyBlock = (index: number, choice: "current" | "incoming" | "bothCurrent" | "bothIncoming") => {
+  const applyBlock = (index: number, choice: ConflictBlockChoice | { text: string }) => {
     setMergedText((current) => replaceConflictBlock(current, index, choice));
   };
 
@@ -327,6 +332,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
   };
 
   const selectedCanEdit = textEditable && detail !== null;
+  const pickIndex = picking !== null && selectedCanEdit && markerBlocks.length ? Math.min(picking, markerBlocks.length - 1) : null;
   const hasCurrent = Boolean(detail?.current);
   const hasIncoming = Boolean(detail?.incoming);
   const fetchSubmodule = async () => {
@@ -473,18 +479,30 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
               {selectedCanEdit && markerBlocks.length > 0 && (
                 <div className="ux-conflict-block-list" aria-label="Conflict blocks">
                   {markerBlocks.map((_, index) => (
-                    <div key={`${detail.path}-block-${index}`}>
+                    <div key={`${detail.path}-block-${index}`} className={pickIndex === index ? "is-picking" : undefined}>
                       <strong>Conflict {index + 1}</strong>
                       <button className="side-current" onClick={() => applyBlock(index, "current")}><i className="ux-side-dot" />Use {detail.labels.current}</button>
                       <button className="side-incoming" onClick={() => applyBlock(index, "incoming")}><i className="ux-side-dot" />Use {detail.labels.incoming}</button>
                       <button onClick={() => applyBlock(index, "bothCurrent")}>Both · current first</button>
                       <button onClick={() => applyBlock(index, "bothIncoming")}>Both · incoming first</button>
+                      <button aria-pressed={pickIndex === index} title="Choose single lines from either side" onClick={() => setPicking(pickIndex === index ? null : index)}>Pick lines…</button>
                     </div>
                   ))}
                 </div>
               )}
 
-              {selectedCanEdit && resultView === "preview" && origins && (
+              {pickIndex !== null && (
+                <ConflictLinePicker
+                  key={JSON.stringify([detail.path, markerBlocks.length, pickIndex, markerBlocks[pickIndex].current, markerBlocks[pickIndex].incoming])}
+                  title={`Conflict ${pickIndex + 1}`}
+                  current={markerBlocks[pickIndex].current}
+                  incoming={markerBlocks[pickIndex].incoming}
+                  labels={detail.labels}
+                  onApply={(text) => { applyBlock(pickIndex, { text }); setPicking(markerBlocks.length > 1 ? pickIndex : null); }}
+                  onClose={() => setPicking(null)}
+                />
+              )}
+              {pickIndex === null && selectedCanEdit && resultView === "preview" && origins && (
                 <div className="ux-merge-preview" aria-label={`What ${detail.path} becomes`}>
                   <div className="ux-merge-legend">
                     {(["current", "incoming", "both", "base", "edited", "conflict"] as Origin[]).map((origin) => (
@@ -500,7 +518,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                   </pre>
                 </div>
               )}
-              {selectedCanEdit && resultView === "preview" && origins ? null : selectedCanEdit ? (
+              {pickIndex !== null || (selectedCanEdit && resultView === "preview" && origins) ? null : selectedCanEdit ? (
                 <div className="ux-merge-editor">
                 <pre className="ux-merge-backdrop" aria-hidden="true" ref={backdropRef}>
                   {resultLines.map((line, index) => { const region = regions[index]; return <div key={index} className={region ? (region === "marker" ? "is-marker" : `side-${region}`) : undefined}>{line || " "}</div>; })}

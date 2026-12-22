@@ -4295,6 +4295,23 @@ button.ux-refs-row:disabled { opacity: .55; cursor: default; }
 .ux-merge-editor > .ux-merge-backdrop > div[class*="side-"] { background: var(--side-bg); box-shadow: inset 3px 0 0 var(--side); }
 .ux-merge-editor > .ux-merge-backdrop > div.is-marker { background: rgba(214, 170, 72, .16); box-shadow: inset 3px 0 0 #d6aa48; }
 .ux-merge-result .ux-merge-editor > textarea { background: transparent; height: 100%; }
+/* Picking single lines of a conflict (ConflictLinePicker.tsx). */
+.ux-conflict-block-list > .is-picking { background: #473724; border-radius: 3px; }
+.ux-line-picker { min-height: 0; display: flex; flex-direction: column; background: #15191f; }
+.ux-line-picker > header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--ux-border); font-size: 11px; }
+.ux-line-picker > header small { color: var(--ux-text-3); }
+.ux-line-picker > header .ux-primary-button { margin-left: auto; }
+.ux-line-picker-rows { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font: 11px/1.6 var(--ux-mono); tab-size: 4; user-select: none; }
+.ux-line-picker-inner { min-width: max-content; }
+.ux-pick-row { display: flex; align-items: center; gap: 8px; padding: 0 10px; white-space: pre; cursor: pointer; box-shadow: inset 3px 0 0 var(--side, #5b6472); }
+.ux-pick-row:hover { background: rgba(255, 255, 255, .06); }
+.ux-pick-row:focus-visible { outline: 1px solid var(--ux-accent, #4f8cc9); outline-offset: -1px; }
+.ux-pick-row > i { flex: 0 0 auto; width: 11px; height: 11px; border: 1px solid var(--side, #8b95a3); border-radius: 2px; }
+.ux-pick-row > em { flex: 0 0 46px; font-size: 9px; font-style: normal; color: var(--side, #8b95a3); }
+.ux-pick-row > span { color: var(--ux-text-3); opacity: .75; }
+.ux-pick-row.is-picked { background: var(--side-bg, rgba(255, 255, 255, .04)); }
+.ux-pick-row.is-picked > i { background: var(--side, #8b95a3); }
+.ux-pick-row.is-picked > span { color: #e2e6ed; opacity: 1; }
 /* A side's own changes in its colour. */
 .ux-conflict-stage.side-current .ux-merge-line.is-changed, .ux-conflict-stage.side-current .ux-merge-line.is-added,
 .ux-conflict-stage.side-incoming .ux-merge-line.is-changed, .ux-conflict-stage.side-incoming .ux-merge-line.is-added { background: var(--side-bg); box-shadow: inset 3px 0 0 var(--side); }
