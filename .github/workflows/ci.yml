@@ -57,6 +57,8 @@ jobs:
         run: npm run test:nested-commit
       - name: Conflict solver (nested submodules, rebases)
         run: npm run test:conflict-solver
+      - name: More changed files than fit on a command line
+        run: npm run test:long-lists
       - name: AI assistant settings
         run: npm run test:ai
       - name: Self-hosted and network AI (local mocks)

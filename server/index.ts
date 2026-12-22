@@ -1028,6 +1028,12 @@ if (!isLoopbackHost() && !API_TOKEN && process.env.CHRONO_ALLOW_INSECURE_REMOTE 
   process.exit(2);
 }
 
+// A failed background task must not take the app down with it: log it (the
+// desktop app keeps this in backend.log) and carry on.
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection:", reason instanceof Error ? reason.stack ?? reason.message : reason);
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`Chrono Next API listening on http://${HOST}:${PORT}`);
   // Load the local AI model now, so the first question does not wait for it.

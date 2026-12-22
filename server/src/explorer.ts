@@ -723,7 +723,7 @@ export async function runAction(inputPath: string, request: ExplorerActionReques
       return done(result, request.dryRun ? `${count} item(s) would be removed` : `Removed ${count} item(s)`);
     }
     case "stash_save": {
-      const message = request.message?.trim() || `Chrono stash of ${files.join(", ")}`;
+      const message = request.message?.trim() || `Chrono stash of ${files.length > 5 ? `${files.slice(0, 5).join(", ")} and ${files.length - 5} more` : files.join(", ")}`;
       return done(await checked(root, ["stash", "push", "--include-untracked", "-m", message, "--", ...specs]), `Stashed ${files.length} item(s)`);
     }
     case "checkout_revision": {

@@ -195,7 +195,50 @@ export async function gitFinished(limitMs: number, quietMs = 300): Promise<boole
   return !running;
 }
 
-function execGit(path: string | null, args: string[], extraEnv: Record<string, string>, binary: boolean): Promise<RawOutput> {
+// Windows refuses a command line over 32,767 characters, and a few hundred
+// changed files are enough to get there. Long file lists therefore go to git
+// through its standard input, or in several runs for the commands that cannot
+// read them from there. The limit leaves room for quoting, and is the same on
+// every system so that the tests cover what Windows does.
+const MAX_COMMAND_LINE = 24_000;
+const lengthOf = (args: string[]) => args.reduce((sum, arg) => sum + arg.length + 3, 0);
+const PATHS_FROM_STDIN = new Set(["add", "checkout", "commit", "reset", "restore", "rm", "stash push"]);
+const PATHS_IN_BATCHES = new Set(["clean", "diff", "ls-files", "status", "submodule update", "update-index"]);
+
+interface GitRun { args: string[]; input?: string }
+
+/** The run (or runs, in order) that do what `args` asks within the limit. */
+export function fitCommandLine(args: string[], limit = MAX_COMMAND_LINE): GitRun[] {
+  const split = args.indexOf("--");
+  if (split < 0 || lengthOf(args) <= limit) return [{ args }];
+  const head = args.slice(0, split);
+  const files = args.slice(split + 1);
+  let at = 0;
+  while (head[at] === "-c") at += 2;
+  const command = head[at] === "stash" || head[at] === "submodule" ? `${head[at]} ${head[at + 1]}` : head[at];
+  if (PATHS_FROM_STDIN.has(command)) return [{ args: [...head, "--pathspec-from-file=-", "--pathspec-file-nul"], input: files.join("\0") }];
+  if (!PATHS_IN_BATCHES.has(command)) return [{ args }];
+  const room = Math.max(1, limit - lengthOf(head) - 5);
+  const runs: GitRun[] = [];
+  let batch: string[] = [];
+  let used = 0;
+  for (const file of files) {
+    if (batch.length && used + file.length + 3 > room) { runs.push({ args: [...head, "--", ...batch] }); batch = []; used = 0; }
+    batch.push(file);
+    used += file.length + 3;
+  }
+  runs.push({ args: [...head, "--", ...batch] });
+  return runs;
+}
+
+/** What went wrong when git could not even be started. */
+export function startFailure(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === "ENAMETOOLONG" || code === "E2BIG") return "fatal: this is too much for one git command on this system (its command line would be too long); select fewer files and try again";
+  return `fatal: git could not be started: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+function execGit(path: string | null, args: string[], extraEnv: Record<string, string>, binary: boolean, input?: string): Promise<RawOutput> {
   const lane = laneFor(path);
   const read = isReadCommand(args);
   const spawned = spawnArgs(path, args);
@@ -215,30 +258,38 @@ function execGit(path: string | null, args: string[], extraEnv: Record<string, s
           const startedAt = new Date().toISOString();
           const start = performance.now();
           const ended = gitStarted();
-          execFile("git", spawned, {
-            maxBuffer: MAX_BUFFER,
-            env,
-            signal: controller.signal,
-            windowsHide: true, // no console window (and its host process) per git call
-            ...(binary ? { encoding: "buffer" as const } : {}),
-          }, (error, stdout, stderr) => {
-            ended();
-            const aborted = controller.signal.aborted;
-            const code = aborted ? 130 : resolveCode(error);
-            const stderrText = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : (stderr ?? "");
-            if (!binary) {
-              recordGitCommand({
-                args,
-                cwd: path,
-                exitCode: code,
-                durationMs: performance.now() - start,
-                startedAt,
-                stdoutTail: (stdout as string) ?? "",
-                stderrTail: aborted ? ABORTED.stderr : stderrText,
-              });
+          const failed = (error: unknown) => { ended(); resolve({ stdout: binary ? Buffer.alloc(0) : "", stderr: startFailure(error), code: 1 }); };
+          // Some failures to start (a too long command line) are thrown, not reported.
+          try {
+            const child = execFile("git", spawned, {
+              maxBuffer: MAX_BUFFER,
+              env,
+              signal: controller.signal,
+              windowsHide: true, // no console window (and its host process) per git call
+              ...(binary ? { encoding: "buffer" as const } : {}),
+            }, (error, stdout, stderr) => {
+              ended();
+              const aborted = controller.signal.aborted;
+              const code = aborted ? 130 : resolveCode(error);
+              const stderrText = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : (stderr ?? "");
+              if (!binary) {
+                recordGitCommand({
+                  args,
+                  cwd: path,
+                  exitCode: code,
+                  durationMs: performance.now() - start,
+                  startedAt,
+                  stdoutTail: (stdout as string) ?? "",
+                  stderrTail: aborted ? ABORTED.stderr : stderrText,
+                });
+              }
+              resolve(aborted ? ABORTED : { stdout: stdout ?? (binary ? Buffer.alloc(0) : ""), stderr: stderrText, code });
+            });
+            if (input !== undefined) {
+              child.stdin?.on("error", () => undefined); // git stopped reading: its exit code tells why
+              child.stdin?.end(input);
             }
-            resolve(aborted ? ABORTED : { stdout: stdout ?? (binary ? Buffer.alloc(0) : ""), stderr: stderrText, code });
-          });
+          } catch (error) { failed(error); }
         });
       } finally {
         lane.release();
@@ -248,7 +299,8 @@ function execGit(path: string | null, args: string[], extraEnv: Record<string, s
     if (key) {
       lane.inflight.set(key, shared);
       const entry = shared;
-      void promise.finally(() => { if (lane.inflight.get(key) === entry) lane.inflight.delete(key); });
+      const forget = () => { if (lane.inflight.get(key) === entry) lane.inflight.delete(key); };
+      void promise.then(forget, forget); // not finally(): that one rejects too, with nobody listening
     }
   }
 
@@ -263,7 +315,8 @@ function execGit(path: string | null, args: string[], extraEnv: Record<string, s
     run.holders++;
     const onAbort = () => { run.holders--; if (run.holders <= 0) run.controller.abort(); };
     signal.addEventListener("abort", onAbort, { once: true });
-    void run.promise.finally(() => signal.removeEventListener("abort", onAbort));
+    const settled = () => signal.removeEventListener("abort", onAbort);
+    void run.promise.then(settled, settled);
   }
   return run.promise;
 }
@@ -276,11 +329,28 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** execGit, retried for a few seconds while another git process holds a lock. */
 async function execGitPatiently(path: string | null, args: string[], extraEnv: Record<string, string>, binary: boolean): Promise<RawOutput> {
-  let output = await execGit(path, args, extraEnv, binary);
+  const runs = fitCommandLine(args);
+  if (runs.length === 1) return execRunPatiently(path, runs[0], extraEnv, binary);
+  const outputs: RawOutput[] = [];
+  for (const run of runs) {
+    outputs.push(await execRunPatiently(path, run, extraEnv, binary));
+    if (outputs[outputs.length - 1].code !== 0) break;
+  }
+  const last = outputs[outputs.length - 1];
+  if (last.code === 130) return last;
+  return {
+    stdout: binary ? Buffer.concat(outputs.map((output) => Buffer.from(output.stdout))) : outputs.map((output) => output.stdout).join(""),
+    stderr: outputs.map((output) => output.stderr).join(""),
+    code: last.code,
+  };
+}
+
+async function execRunPatiently(path: string | null, { args, input }: GitRun, extraEnv: Record<string, string>, binary: boolean): Promise<RawOutput> {
+  let output = await execGit(path, args, extraEnv, binary, input);
   for (const wait of LOCK_RETRIES) {
     if (output.code === 0 || output.code === 130 || !LOCKED.test(output.stderr)) break;
     await pause(wait);
-    output = await execGit(path, args, extraEnv, binary);
+    output = await execGit(path, args, extraEnv, binary, input);
   }
   return output;
 }
@@ -376,9 +446,11 @@ export function gitErrorText(stderr: string): string {
 function gitFailure(workdir: string | null, args: string[], stderr: string, code: number): AppError {
   const detail = gitErrorText(stderr);
   const where = workdir ? ` in ${workdir}` : "";
+  const full = args.join(" ");
+  const command = full.length > 1000 ? `${full.slice(0, 1000)}…` : full; // hundreds of file names help nobody
   return new AppError(
     "command",
-    detail ? `git ${args.join(" ")}${where}: ${detail}` : `git ${args.join(" ")}${where} failed (exit code ${code})`,
+    detail ? `git ${command}${where}: ${detail}` : `git ${command}${where} failed (exit code ${code})`,
   );
 }
 

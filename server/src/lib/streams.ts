@@ -2,9 +2,9 @@
 // progress). The client generates a stream id, passes it with the request and
 // polls `stream_read` for new output while the request is running.
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { recordGitCommand } from "./gitLog.ts";
-import { gitStarted } from "./git.ts";
+import { gitStarted, startFailure } from "./git.ts";
 import { gitProcessEnv } from "./gitCredentials.ts";
 
 interface Stream { text: string; done: boolean; exitCode: number | null; touched: number }
@@ -69,7 +69,15 @@ function runGitStreamingOnce(cwd: string, args: string[], streamId: string, extr
     const start = performance.now();
     appendStream(streamId, `$ git ${args.join(" ")}\n`);
     const ended = gitStarted();
-    const child = spawn("git", ["-C", cwd, ...args], { windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...gitProcessEnv(cwd), ...extraEnv } });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn("git", ["-C", cwd, ...args], { windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...gitProcessEnv(cwd), ...extraEnv } });
+    } catch (error) { // e.g. a command line too long for Windows
+      ended();
+      appendStream(streamId, `${startFailure(error)}\n`);
+      resolve({ stdout: "", stderr: startFailure(error), code: 1 });
+      return;
+    }
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (data: Buffer) => { const text = data.toString("utf8"); stdout += text; appendStream(streamId, text); });
