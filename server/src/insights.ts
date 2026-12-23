@@ -852,7 +852,8 @@ function isConflictCode(code: string): boolean {
   );
 }
 
-export async function worktreeSummaries(inputPath: string): Promise<WorktreeSummary[]> {
+/** `quick`: without the changes in each worktree (their counts are then 0). */
+export async function worktreeSummaries(inputPath: string, quick = false): Promise<WorktreeSummary[]> {
   const output = await checkedStdout(inputPath, ["worktree", "list", "--porcelain"]);
   const blocks = output.split(/\n\s*\n/).filter((block) => block.trim().length > 0);
   const parsed = blocks.map((block) => {
@@ -879,7 +880,7 @@ export async function worktreeSummaries(inputPath: string): Promise<WorktreeSumm
   // worktrees.
   const statuses = await Promise.all(
     parsed.map((worktree) =>
-      worktree.worktreePath
+      worktree.worktreePath && !quick
         ? worktreeStatus(worktree.worktreePath).then((status) => status?.entries ?? []).catch(() => [])
         : Promise.resolve([]),
     ),

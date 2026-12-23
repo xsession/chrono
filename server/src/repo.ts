@@ -517,7 +517,11 @@ export interface RefGroups {
  *  remote branches (with ahead/behind vs upstream), stashes, submodules,
  *  worktrees, and tags. Ahead/behind comes from for-each-ref's own counting
  *  (no per-branch rev-list). */
-export async function listRefGroups(inputPath: string): Promise<RefGroups> {
+/** `quick`: what takes no scan of a working tree, so that the panel has its
+ *  branches, tags and stashes at once in a large repository. Submodules are then
+ *  left out (the caller keeps what it had) and worktrees have no change counts. */
+export async function listRefGroups(inputPath: string, quick = false): Promise<RefGroups> {
+  const none = { stdout: "", stderr: "", code: 0 };
   const [raw, stashRaw, subPorcelain, subPlain, worktrees, tags] = await Promise.all([
     checkedStdout(inputPath, [
       "for-each-ref",
@@ -526,9 +530,9 @@ export async function listRefGroups(inputPath: string): Promise<RefGroups> {
       "refs/remotes",
     ]),
     runGit(inputPath, ["stash", "list"]),
-    runGit(inputPath, ["submodule", "status", "--porcelain"]),
-    runGit(inputPath, ["submodule", "status"]),
-    worktreeSummaries(inputPath),
+    quick ? none : runGit(inputPath, ["submodule", "status", "--porcelain"]),
+    quick ? none : runGit(inputPath, ["submodule", "status"]),
+    worktreeSummaries(inputPath, quick),
     listTags(inputPath),
   ]);
 

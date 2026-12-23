@@ -234,7 +234,7 @@ const aroundRisk = <T>(risky: boolean, where: string, label: string, options: sn
 type Handler = (body: Record<string, unknown>) => Promise<unknown>;
 
 const routes: Record<string, Handler> = {
-  repository_summary: (body) => backend.repositorySummary(bodyPath(body)),
+  repository_summary: (body) => backend.repositorySummary(bodyPath(body), body.quick === true),
   repository_remotes: (body) => backend.repositoryRemotes(bodyPath(body)),
   push_target: (body) => gk.pushTarget(bodyPath(body)),
   repository_history: (body) =>
@@ -381,7 +381,7 @@ const routes: Record<string, Handler> = {
     repo.commitActivity(bodyPath(body), num(body.days ?? 365, "days"), num(body.maxCommits ?? 200000, "maxCommits")),
   diff_revisions: (body) =>
     repo.diffRevisions(bodyPath(body), str(body.from, "from"), str(body.to, "to"), str(body.file, "file")),
-  reference_groups: (body) => repo.listRefGroups(bodyPath(body)),
+  reference_groups: (body) => repo.listRefGroups(bodyPath(body), body.quick === true),
 
   repository_operation_state: (body) => operationState.repositoryOperationState(bodyPath(body)),
   control_repository_operation: (body) =>

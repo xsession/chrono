@@ -73,7 +73,7 @@ function spawnArgs(path: string | null, args: string[]): string[] {
 const READ_COMMANDS = new Set([
   "status", "log", "rev-parse", "rev-list", "for-each-ref", "show", "show-ref", "diff", "ls-files", "ls-tree",
   "cat-file", "merge-base", "describe", "blame", "shortlog", "name-rev", "count-objects", "symbolic-ref", "range-diff",
-  "grep", "cherry", "check-ignore", "check-attr", "worktree", "stash", "branch", "tag", "remote", "config", "notes",
+  "grep", "cherry", "check-ignore", "check-attr", "worktree", "stash", "branch", "tag", "remote", "config", "notes", "submodule",
 ]);
 // Sub-commands of the list above that only read for a given first argument.
 function isReadCommand(args: string[]): boolean {
@@ -81,6 +81,9 @@ function isReadCommand(args: string[]): boolean {
   if (!READ_COMMANDS.has(command)) return false;
   switch (command) {
     case "worktree": return sub === "list";
+    // Counted as a write, it stopped the reads after it from sharing a running
+    // `git status`: a large repository then scanned its working tree three times at once.
+    case "submodule": return sub === "status" || sub === "summary";
     case "stash": return sub === "list" || sub === "show";
     case "notes": return sub === "show" || sub === "list";
     case "remote": return sub === undefined || sub === "-v" || sub === "get-url" || sub === "show";
@@ -513,6 +516,10 @@ export interface WorktreeStatus {
   ahead: number;
   behind: number;
   entries: StatusEntry[];
+  /** The commit HEAD is at. */
+  oid?: string;
+  /** The status of each checked-out submodule, by its path (only from worktreeStatus). */
+  nested?: Map<string, WorktreeStatus>;
 }
 
 export const STATUS_ARGS = ["status", "--porcelain=v2", "--branch", "-z"];
@@ -526,6 +533,7 @@ export function parseStatusV2(output: string): WorktreeStatus {
     const token = tokens[index];
     if (!token) continue;
     if (token.startsWith("# branch.head ")) { const head = token.slice(14); status.branch = head === "(detached)" ? null : head; }
+    else if (token.startsWith("# branch.oid ")) status.oid = token.slice(13);
     else if (token.startsWith("# branch.upstream ")) status.upstream = token.slice(18);
     else if (token.startsWith("# branch.ab ")) { const match = /\+(\d+) -(\d+)/.exec(token); if (match) { status.ahead = Number(match[1]); status.behind = Number(match[2]); } }
     else if (token.startsWith("1 ")) {
@@ -546,10 +554,63 @@ export function parseStatusV2(output: string): WorktreeStatus {
   return status;
 }
 
-/** The working-tree status of `root` (null when git cannot report it). */
-export async function worktreeStatus(root: string): Promise<WorktreeStatus | null> {
-  const output = await runGit(root, STATUS_ARGS);
-  return output.code === 0 ? parseStatusV2(output.stdout) : null;
+// Submodules are looked into here, not by git. `git status` scans the
+// submodules of a repository one after another, and whoever then wanted to know
+// what changed inside one scanned it a second time: minutes for a repository
+// with dozens of them on a slow drive. Here every repository of the tree is
+// scanned once, several at a time, and the answers are put together the way git
+// reports them (a submodule with changes inside is a modified entry).
+const OWN_STATUS_ARGS = [...STATUS_ARGS, "--ignore-submodules=dirty"];
+const SCANS_AT_ONCE = 8;
+let scanning = 0;
+const scanQueue: Array<() => void> = [];
+async function scanSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (scanning >= SCANS_AT_ONCE) await new Promise<void>((resolve) => scanQueue.push(resolve));
+  scanning += 1;
+  try { return await run(); } finally { scanning -= 1; scanQueue.shift()?.(); }
+}
+
+/** The working-tree status of `root` (null when git cannot report it), with
+ *  that of its checked-out submodules in `nested`. */
+export async function worktreeStatus(root: string, depth = 12): Promise<WorktreeStatus | null> {
+  let modules = "";
+  try { modules = await fs.promises.readFile(path.join(root, ".gitmodules"), "utf8"); } catch { /* no submodules */ }
+  const checkedOut = depth > 0 ? [...modules.matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)].map((match) => match[1]).filter((sub) => fs.existsSync(path.join(root, sub, ".git"))) : [];
+  // With no submodules, or with rules about which of their changes count
+  // (submodule.<name>.ignore, diff.ignoreSubmodules), git reports it all itself.
+  const gitDecides = !checkedOut.length || /^\s*ignore\s*=/m.test(modules)
+    || (await runGit(root, ["config", "--get-regexp", "^(submodule\\..*\\.ignore|diff\\.ignoresubmodules)$"])).stdout.trim().length > 0;
+  if (gitDecides) {
+    const output = await scanSlot(() => runGit(root, STATUS_ARGS));
+    return output.code === 0 ? parseStatusV2(output.stdout) : null;
+  }
+  const [output, inside] = await Promise.all([
+    scanSlot(() => runGit(root, OWN_STATUS_ARGS)),
+    Promise.all(checkedOut.map(async (sub) => [sub, await worktreeStatus(path.join(root, sub), depth - 1).catch(() => null)] as const)),
+  ]);
+  if (output.code !== 0) return null;
+  const status = parseStatusV2(output.stdout);
+  status.nested = new Map();
+  for (const [sub, nested] of inside) {
+    if (!nested) continue;
+    status.nested.set(sub, nested);
+    const modified = nested.entries.some((entry) => entry.code !== "??");
+    const untracked = nested.entries.some((entry) => entry.code === "??");
+    if (!modified && !untracked) continue;
+    const entry = status.entries.find((candidate) => candidate.path === sub);
+    if (entry) entry.submodule = { commit: entry.submodule?.commit ?? false, modified, untracked };
+    else status.entries.push({ code: " M", path: sub, submodule: { commit: false, modified, untracked } });
+  }
+  // As git lists them: tracked files by path, then the untracked ones.
+  const tracked = status.entries.filter((entry) => entry.code !== "??").sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  status.entries = [...tracked, ...status.entries.filter((entry) => entry.code === "??")];
+  return status;
+}
+
+/** Changes whenever anything `worktreeStatus` reports does, submodules included. */
+export function statusSignature(status: WorktreeStatus): string {
+  const flat = (one: WorktreeStatus): unknown => [one.oid, one.branch, one.ahead, one.behind, one.entries.map((entry) => [entry.code, entry.path, entry.from, entry.submodule]), [...(one.nested ?? [])].map(([sub, nested]) => [sub, flat(nested)])];
+  return JSON.stringify(flat(status));
 }
 
 // Wrap a user-supplied path in a `:(literal)` pathspec so glob characters in

@@ -490,7 +490,8 @@ async function send<T>(command: string, payload: Record<string, unknown> = {}, o
 }
 
 export const api = {
-  summary: (path: string) => invoke<RepositorySummary>("repository_summary", { path }),
+  /** `quick`: without reading the working tree (`dirty` is then not known and false). */
+  summary: (path: string, quick = false) => invoke<RepositorySummary>("repository_summary", quick ? { path, quick: true } : { path }),
   remotes: (path: string) => invoke<RemoteRecord[]>("repository_remotes", { path }),
   pushTarget: (path: string) => invoke<PushTarget>("push_target", { path }),
   history: (path: string, limit = 300) => invoke<CommitRecord[]>("repository_history", { path, limit }),
@@ -516,7 +517,8 @@ export const api = {
   commitFileDiff: (path: string, commit: string, file: string) =>
     invoke<CommitFileDiff>("commit_file_diff", { path, commit, file }),
   listTags: (path: string) => invoke<TagRecord[]>("list_tags", { path }),
-  refGroups: (path: string) => invoke<RefGroups>("reference_groups", { path }),
+  /** `quick`: branches, tags and stashes only, with no scan of a working tree. */
+  refGroups: (path: string, quick = false) => invoke<RefGroups>("reference_groups", quick ? { path, quick: true } : { path }),
   createTag: (path: string, name: string, revision: string, message: string) =>
     invoke<CommandResult>("create_tag", { path, name, revision, message }),
   deleteTag: (path: string, name: string) => invoke<CommandResult>("delete_tag", { path, name }),

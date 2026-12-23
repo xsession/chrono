@@ -338,9 +338,18 @@ export async function openAiChat(base: string, request: { model: string; key?: s
     return text || null;
   } catch (error) {
     if (error instanceof AiUnavailableError) throw error;
-    request.why?.(fetchFailure(error));
+    const loading = (error as { name?: string } | null)?.name === "TimeoutError" && await stillLoading(base, request.model, request.key);
+    request.why?.(loading ? `the server is still loading the model ${request.model} (this takes long when the computer is short of memory); try again when it is loaded` : fetchFailure(error));
     return null;
   }
+}
+
+/** LM Studio says whether a model is loaded yet (GET /api/v0/models/<id>); other servers do not, which counts as no. */
+async function stillLoading(base: string, model: string, key?: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${base}/api/v0/models/${model.split("/").map(encodeURIComponent).join("/")}`, { headers: key ? { authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(3000) });
+    return response.ok && (await response.json() as { state?: string }).state === "loading";
+  } catch { return false; }
 }
 
 /** Models a network server offers (GET /v1/models), for the settings picker. */

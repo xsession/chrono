@@ -30,7 +30,7 @@
 import { watch, type FSWatcher, promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { STATUS_ARGS, outsideRequest, repositoryRoot, runGit } from "./lib/git.ts";
+import { outsideRequest, repositoryRoot, runGit, statusSignature, worktreeStatus } from "./lib/git.ts";
 
 const SETTLE_MS = 80;            // coalesce bursts of events (an editor save, a checkout)
 const QUIET_MS = 2000;           // changes closer together than this are a stream: slow down
@@ -224,9 +224,9 @@ class RepositoryWatch {
       if (this.poller) clearTimeout(this.poller);
       const started = Date.now();
       try {
-        const status = await outsideRequest(() => runGit(this.root, STATUS_ARGS));
-        const head = status.stdout.match(/# branch\.oid (\S+)/)?.[1] ?? "";
-        const next = `${head}:${createHash("sha1").update(status.stdout).digest("hex")}`;
+        const status = await outsideRequest(() => worktreeStatus(this.root));
+        const head = status?.oid ?? "";
+        const next = `${head}:${createHash("sha1").update(status ? statusSignature(status) : "").digest("hex")}`;
         if (this.pollSignature && next !== this.pollSignature) this.changed(!this.pollSignature.startsWith(`${head}:`));
         this.pollSignature = next;
       } finally {

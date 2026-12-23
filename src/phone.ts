@@ -4,8 +4,9 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
 // Narrow screens; used by touch also unfolded foldables, upright tablets, and
-// phones held sideways.
-const query = window.matchMedia("(max-width: 720px), (max-width: 1100px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse)");
+// phones held sideways. That last one asks for the height of the screen: the
+// on-screen keyboard makes the window low, and must not turn a tablet into a phone.
+const query = window.matchMedia("(max-width: 720px), (max-width: 1100px) and (pointer: coarse), (max-device-height: 500px) and (pointer: coarse)");
 
 // Room for two pages side by side. Asks for the height of the device, because the
 // on-screen keyboard makes the window low and must not change the layout.

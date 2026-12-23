@@ -59,6 +59,8 @@ type Props = {
   extraActions?: GraphExtraAction[];
   /** overlay rendered over the history rows (e.g. a working-tree diff) */
   overlay?: ReactNode;
+  /** False where the page of the commit is not shown (phone): closes its file diff. */
+  showDiff?: boolean;
   /** restore a file from a commit (or its parent) into the working tree */
   onRestoreFile?: (revision: string, file: string) => void | Promise<void>;
   /** double-click on a branch or tag pill in the Branch / Tag column */
@@ -222,7 +224,7 @@ function RowGraph({
 /** Two lines and a thumb's height. */
 const PHONE_ROW_H = 56;
 
-export function CommitGraph({ repositoryPath, commits, branches, headSha, selected, onSelect, onCopyCommit, onCommitAction, onCreateBranchAt, onCreateTagAt, onResetTo, actionBusy = false, onOpenWorktree, historyHasNewer = false, historyHasMore = false, historyLoading = false, historyLoadingDirection = null, onLoadNewer, onLoadMore, wipNode = null, inspector, scrollTo = null, extraActions = [], overlay, onRestoreFile, onCheckoutRef }: Props) {
+export function CommitGraph({ repositoryPath, commits, branches, headSha, selected, onSelect, onCopyCommit, onCommitAction, onCreateBranchAt, onCreateTagAt, onResetTo, actionBusy = false, onOpenWorktree, historyHasNewer = false, historyHasMore = false, historyLoading = false, historyLoadingDirection = null, onLoadNewer, onLoadMore, wipNode = null, inspector, scrollTo = null, extraActions = [], overlay, showDiff = true, onRestoreFile, onCheckoutRef }: Props) {
   const phone = usePhone();
   const rowH = phone ? PHONE_ROW_H : ROW_H;
   const autolinkRules = useAutolinks(repositoryPath);
@@ -606,6 +608,7 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
   }, [repositoryPath]);
 
   useBack(phone && Boolean(diffFile), () => setDiffFile(null));
+  useEffect(() => { if (!showDiff) setDiffFile(null); }, [showDiff]);
   const compareSides = (() => {
     if (!compareWith || !selected) return null;
     const a = commits.findIndex((commit) => commit.id === selected.id);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { compareBy, SORT_LABEL, time, useRefSorts, type SortMode, type SortSection } from "../../refSort";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { api } from "../../api";
@@ -101,21 +101,32 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
   const github = useGithubPanel(repositoryPath, refreshKey, run);
   const [openSubs, setOpenSubs] = useState<Set<string>>(new Set());
 
+  // An answer is shown unless the repository changed or a later answer is shown
+  // already. A newer request alone must not discard it: these scans take a
+  // minute in a large tree, and while files keep changing (a build is running)
+  // a new request starts before any of them has answered.
+  const shownPath = useRef(repositoryPath);
+  shownPath.current = repositoryPath;
+  const asked = useRef({ tree: 0, refs: 0 });
+  const answered = useRef({ tree: 0, refs: 0 });
+
   useEffect(() => {
-    let cancelled = false;
+    const turn = ++asked.current.tree;
+    const outdated = () => shownPath.current !== repositoryPath || answered.current.tree > turn;
     // Show this repository's last known tree at once (never the previous tab's).
     setSubTree((current) => api.known.submoduleTree(repositoryPath) ?? (current?.root === repositoryPath ? current : null));
     api.submoduleTree(repositoryPath).then((tree) => {
-      if (cancelled) return;
+      if (outdated()) return;
+      answered.current.tree = turn;
       setSubTree(tree);
       setOpenSubs((current) => (current.size ? current : new Set(tree.nodes.filter((node) => node.attentionBelow > 0).map((node) => node.path))));
-    }).catch(() => { if (!cancelled) setSubTree(null); });
-    return () => { cancelled = true; };
+    }).catch(() => { if (!outdated() && asked.current.tree === turn) setSubTree((current) => (current?.root === repositoryPath ? current : null)); });
   }, [repositoryPath, refreshKey]);
   useEffect(() => { setOpenSubs(new Set()); }, [repositoryPath]);
 
   useEffect(() => {
-    let cancelled = false;
+    const turn = ++asked.current.refs;
+    const outdated = () => shownPath.current !== repositoryPath || answered.current.refs > turn;
     const knownRefs = api.known.refGroups(repositoryPath);
     if (knownRefs) {
       setRefs(knownRefs);
@@ -123,17 +134,25 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
       setParents(api.known.stackParents(repositoryPath) ?? {});
       setFlow(api.known.gitflowConfig(repositoryPath) ?? null);
     }
-    Promise.all([api.refGroups(repositoryPath), api.remotes(repositoryPath).catch(() => []), api.stackParents(repositoryPath).catch(() => ({})), api.gitflowConfig(repositoryPath).catch(() => null)])
+    // Branches, tags and stashes first: the full answer waits for the working
+    // tree, which takes minutes in a repository with many submodules.
+    let complete = false;
+    api.refGroups(repositoryPath, true).then((quick) => {
+      if (outdated() || complete) return;
+      setRefs((current) => (current && knownRefs ? { ...quick, submodules: current.submodules, worktrees: current.worktrees } : quick));
+      onStashCount?.(quick.stashes.length);
+    }).catch(() => undefined);
+    Promise.all([api.refGroups(repositoryPath).then((groups) => { complete = true; return groups; }), api.remotes(repositoryPath).catch(() => []), api.stackParents(repositoryPath).catch(() => ({})), api.gitflowConfig(repositoryPath).catch(() => null)])
       .then(([groups, remoteList, stackParents, flowConfig]) => {
-        if (cancelled) return;
+        if (outdated()) return;
+        answered.current.refs = turn;
         setRefs(groups);
         setRemotes(remoteList);
         setParents(stackParents);
         setFlow(flowConfig);
         onStashCount?.(groups.stashes.length);
       })
-      .catch(() => { if (!cancelled) setRefs(null); });
-    return () => { cancelled = true; };
+      .catch(() => undefined); // what is shown stays; the next refresh asks again
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repositoryPath, refreshKey]);
 
@@ -561,7 +580,7 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
               { id: "prs", label: "Pull request triage…", icon: "compare", onSelect: onOpenPullRequests },
             ], "Local branches"),
           })}
-          {section("submodules", "SUBMODULES", "submodule", subNodes.length, subVisible.map((node) => {
+          {section("submodules", "SUBMODULES", "submodule", subNodes.length, subTree === null ? <div className="gk-empty"><i className="ux-spinner" />Scanning submodules…</div> : subVisible.map((node) => {
             const absolute = `${(subTree?.root ?? repositoryPath).replace(/[\\/]$/, "")}/${node.path}`;
             const status = submoduleStatus(node);
             const isOpen = needle !== "" || openSubs.has(node.path);

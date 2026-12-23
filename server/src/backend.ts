@@ -10,6 +10,8 @@ import { invalidError } from "./lib/errors.ts";
 import {
   parseStatusV2,
   STATUS_ARGS,
+  worktreeStatus,
+  type WorktreeStatus,
   checked,
   checkedStdout,
   COMMIT_FORMAT,
@@ -106,14 +108,24 @@ export interface WorkflowRequest {
   args: string[];
 }
 
-export async function repositorySummary(inputPath: string): Promise<RepositorySummary> {
+/** `quick` leaves the working tree alone: reading it takes long in a repository
+ *  with many files or submodules, and the name, branch and position are enough
+ *  to show the repository. `dirty` is then false: not known yet. */
+export async function repositorySummary(inputPath: string, quick = false): Promise<RepositorySummary> {
   const root = await repositoryRoot(inputPath);
   const branchResult = await runGit(root, ["branch", "--show-current"]);
   const branch = branchResult.code === 0 ? branchResult.stdout.trim() : "";
   const headResult = await runGit(root, ["rev-parse", "HEAD"]);
   const head = headResult.code === 0 ? headResult.stdout.trim() : null;
 
-  const status = parseStatusV2(await checkedStdout(root, STATUS_ARGS));
+  if (quick) {
+    // "<ahead>\t<behind>"; fails without an upstream, which counts as 0 and 0.
+    const counts = head ? await runGit(root, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) : null;
+    const [ahead, behind] = counts?.code === 0 ? counts.stdout.trim().split(/\s+/).map((value) => Number.parseInt(value, 10) || 0) : [0, 0];
+    return { name: path.basename(root) || "repository", path: root, branch: branch.length > 0 ? branch : null, head, ahead: ahead ?? 0, behind: behind ?? 0, dirty: false, hasSubmodules: hasGitmodules(root) };
+  }
+
+  const status = await worktreeStatus(root) ?? parseStatusV2(await checkedStdout(root, STATUS_ARGS));
   const { ahead, behind } = status;
   const dirty = status.entries.length > 0;
 
@@ -223,11 +235,12 @@ export async function repositoryStatus(inputPath: string): Promise<FileChange[]>
   return statusAt(root, SUBMODULE_DEPTH);
 }
 
-async function statusAt(root: string, depth: number): Promise<FileChange[]> {
+/** `known`: the status of `root`, when the scan of its superproject already has it. */
+async function statusAt(root: string, depth: number, known?: WorktreeStatus): Promise<FileChange[]> {
   if (!(await hasHead(root))) return []; // unborn HEAD: nothing to compare against
-  // The same status call as the summary and the worktree list, so one git
+  // The same status calls as the summary and the worktree list, so one git
   // process serves all of them when a repository opens.
-  const status = parseStatusV2(await checkedStdout(root, STATUS_ARGS));
+  const status = known ?? await worktreeStatus(root) ?? parseStatusV2(await checkedStdout(root, STATUS_ARGS));
   const changes: FileChange[] = status.entries.map((entry) => {
     const index = entry.code[0] ?? " ";
     const worktree = entry.code[1] ?? " ";
@@ -242,12 +255,12 @@ async function statusAt(root: string, depth: number): Promise<FileChange[]> {
         (index === "D" && worktree === "D"),
     };
   });
-  if (depth > 0) await describeSubmodules(root, changes, depth);
+  if (depth > 0) await describeSubmodules(root, changes, depth, status.nested);
   return changes;
 }
 
 /** Fill in `submodule` for the changed entries that are submodules (gitlinks). */
-async function describeSubmodules(root: string, changes: FileChange[], depth: number): Promise<void> {
+async function describeSubmodules(root: string, changes: FileChange[], depth: number, scanned?: Map<string, WorktreeStatus>): Promise<void> {
   const candidates = changes.filter((change) => !change.conflicted && change.indexStatus !== "?" && change.indexStatus !== "D" && change.worktreeStatus !== "D");
   if (!candidates.length) return;
   // Gitlinks have mode 160000 in the index; one call for all candidates.
@@ -263,7 +276,7 @@ async function describeSubmodules(root: string, changes: FileChange[], depth: nu
     const [recordedOut, headOut, nested] = await Promise.all([
       runGit(root, ["rev-parse", "--verify", "--quiet", `HEAD:${change.path}`]),
       runGit(subRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]),
-      statusAt(subRoot, depth - 1).catch(() => [] as FileChange[]),
+      statusAt(subRoot, depth - 1, scanned?.get(change.path)).catch(() => [] as FileChange[]),
     ]);
     const recorded = recordedOut.stdout.trim() || null;
     const head = headOut.stdout.trim() || null;

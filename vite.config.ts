@@ -1,5 +1,6 @@
 import { defineConfig, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
+import pkg from "./package.json" with { type: "json" };
 
 // In development the Vite dev server proxies API and asset calls to the
 // TypeScript backend (a separate port, like the old Tauri sidecar). In
@@ -16,6 +17,8 @@ const proxy: Record<string, ProxyOptions> = {
 
 export default defineConfig({
   plugins: [react()],
+  // Shown in the Help menu.
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   clearScreen: false,
   server: {
     strictPort: true,

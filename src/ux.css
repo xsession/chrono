@@ -4320,3 +4320,6 @@ button.ux-refs-row:disabled { opacity: .55; cursor: default; }
 .ux-conflict-files:has(> .ux-conflict-solve) { grid-template-rows: auto auto minmax(0, 1fr); }
 .ux-conflict-solve { display: grid; align-content: start; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--ux-border); }
 .ux-conflict-solve small { color: var(--ux-text-muted, inherit); opacity: .8; }
+/* A repository that opens for the first time has the page to itself: nothing of
+   the one that was left stays visible. */
+.ux-content.is-opening > :not(.ux-opening) { display: none; }

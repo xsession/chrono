@@ -59,6 +59,8 @@ import { RepositoryOpening } from "./components/RepositoryOpening";
 import { ForksView } from "./components/ForksView";
 import { plural } from "./plural";
 import { useBack, usePhone, useTwoPane } from "./phone";
+import { loadSnapshots, saveSnapshot } from "./snapshotStore";
+import { HelpDialog, type HelpDoc } from "./components/HelpDialog";
 import { PhoneNav, type PhoneAction, type PhoneTab } from "./components/PhoneNav";
 
 type RepositorySnapshot = {
@@ -116,6 +118,11 @@ export default function App() {
   const [view, setView] = useState<RepositoryView>("history");
   const [busy, setBusy] = useState(false);
   const [superprojects, setSuperprojects] = useState<Array<{ path: string; name: string }>>([]);
+  /** For what only the status bar would tell: the phone layout has none, so there it is a toast. */
+  const report = useCallback((text: string, kind: "info" | "success" | "error" = "info") => {
+    setMessage(text);
+    if (document.documentElement.classList.contains("is-phone")) pushToast(text.replace(/^Error: /, ""), kind, kind === "error" ? 9000 : undefined);
+  }, []);
   const [message, setMessage] = useState("Ready");
   // Set when git refuses a repository owned by another user ("dubious ownership").
   const [untrusted, setUntrusted] = useState<{ path: string; directory: string | null } | null>(null);
@@ -170,6 +177,7 @@ export default function App() {
   const hideTerminal = useCallback(() => setTerminal((current) => (current === "open" ? "hidden" : current)), []);
   const [gitLogOpen, setGitLogOpen] = useState(false);
   const [keybindingsOpen, setKeybindingsOpen] = useState(false);
+  const [helpDoc, setHelpDoc] = useState<HelpDoc | null>(null);
   const [zoomLevel, setZoomLevel] = useState(1);
   const terminalRef = useRef<TerminalPanelHandle | null>(null);
 
@@ -210,11 +218,21 @@ export default function App() {
   const loadedGitStampRef = useRef(new Map<string, number>());
   const [revalidating, setRevalidating] = useState(false);
   // A repository being opened with nothing to show yet (no cached snapshot).
-  const [opening, setOpening] = useState<{ path: string; since: number } | null>(null);
+  // `previous`: the repository shown before, to go back to when opening is cancelled or fails.
+  const [opening, setOpening] = useState<{ path: string; since: number; previous: string } | null>(null);
   useEffect(() => {
     if (!path || !summary) return;
     snapshotsRef.current.set(path, { summary, historySegments, selectedCommit, changes, branches, operation, undoState });
+    // Kept across restarts too (snapshotStore.ts): the newest page of the history,
+    // and nothing that is only true for a moment.
+    const newest = historySegments.find((segment) => segment.offset === 0);
+    if (newest) saveSnapshot(path, { summary, historySegments: [newest], selectedCommit, changes, branches, operation: idleOperation, undoState: null } satisfies RepositorySnapshot);
   }, [path, summary, historySegments, selectedCommit, changes, branches, operation, undoState]);
+  // Snapshots of earlier runs; a repository opened before they are read waits for them.
+  const storedSnapshots = useRef<Promise<void> | null>(null);
+  storedSnapshots.current ??= loadSnapshots<RepositorySnapshot>().then((stored) => {
+    for (const [storedPath, snapshot] of stored) if (!snapshotsRef.current.has(storedPath)) snapshotsRef.current.set(storedPath, snapshot);
+  });
 
   // Once another repository is on screen, stop the reads still running for the
   // one that was left, so they don't hold the browser's connections.
@@ -233,6 +251,7 @@ export default function App() {
     // Reloading the repository on screen (after an action, or asked for by
     // the user) must reach git: nothing remembered is good enough.
     if (!switching) touchRepository(repositoryPath);
+    if (switching) { await storedSnapshots.current; if (requestId !== historyRequestRef.current) return; }
     const stamp = repositoryStamp(repositoryPath);
     const gitStamp = repositoryGitStamp(repositoryPath);
     const snapshot = switching ? snapshotsRef.current.get(repositoryPath) : undefined;
@@ -247,39 +266,57 @@ export default function App() {
       setOperation(snapshot.operation);
       setUndoState(snapshot.undoState);
       setWipSelected(false); setWipDiff(null);
+      setOpening(null);
       setRefreshKey((value) => value + 1);
       setMessage(unchanged ? snapshot.summary.name : `${snapshot.summary.name} · updating…`);
     }
     if (unchanged) { setBusy(false); setRevalidating(false); setOpening(null); return; }
+    // Nothing to show yet: a repository opened for the first time.
+    const fresh = switching && !snapshot;
     const background = Boolean(snapshot) || (!switching && Boolean(summary));
     if (background) setRevalidating(true); else setBusy(true);
-    if (switching && !snapshot) {
-      setOpening({ path: repositoryPath, since: Date.now() });
+    if (fresh) {
+      // The repository that was left goes off the screen at once.
+      setOpening({ path: repositoryPath, since: Date.now(), previous: path });
+      setPath(repositoryPath);
+      setSummary(null); setHistorySegments([]); setSelectedCommit(null); setChanges([]); setBranches([]);
+      setOperation(idleOperation); setUndoState(null); setWipSelected(false); setWipDiff(null);
       setMessage(`Opening ${repositoryPath.split(/[\\/]/).filter(Boolean).pop() ?? repositoryPath}…`);
     }
     try {
-      const [nextSummary, nextHistory, nextChanges, nextBranches, nextOperation, nextUndo] = await Promise.all([
-        api.summary(repositoryPath),
+      // The working tree takes the longest by far in a large repository (every
+      // file and submodule is looked at), so it is asked for now and waited for last.
+      const working = Promise.all([api.status(repositoryPath), api.summary(repositoryPath)]);
+      working.catch(() => undefined); // reported below, if this request is still the current one
+      const [quickSummary, nextHistory, nextBranches, nextOperation, nextUndo] = await Promise.all([
+        api.summary(repositoryPath, true),
         api.historyPage(repositoryPath),
-        api.status(repositoryPath),
         api.branches(repositoryPath),
         api.operationState(repositoryPath),
         api.undoState(repositoryPath).catch(() => null)
       ]);
       if (requestId !== historyRequestRef.current) return;
-      loadedStampRef.current.set(repositoryPath, stamp);
-      loadedGitStampRef.current.set(repositoryPath, gitStamp);
       setPath(repositoryPath);
-      setSummary(nextSummary);
+      // Whether there are changes is not known yet: what was shown stays until it is.
+      setSummary((current) => (current && current.path === quickSummary.path ? { ...quickSummary, dirty: current.dirty } : quickSummary));
       setHistorySegments([{ offset: 0, page: nextHistory }]);
-      setSelectedCommit((current) => (switching && !snapshot ? null : nextHistory.commits.find((commit) => commit.id === current?.id)) || nextHistory.commits.find((commit) => commit.id === nextSummary.head) || nextHistory.commits[0] || null);
-      setChanges(nextChanges);
+      setSelectedCommit((current) => (fresh ? null : nextHistory.commits.find((commit) => commit.id === current?.id)) || nextHistory.commits.find((commit) => commit.id === quickSummary.head) || nextHistory.commits[0] || null);
       setBranches(nextBranches);
       setOperation(nextOperation);
       setUndoState(nextUndo);
+      setUntrusted((current) => (current?.path === repositoryPath ? null : current));
+      // The history is on the screen; the changes follow.
+      if (fresh) { setOpening(null); setBusy(false); setRevalidating(true); setRefreshKey((value) => value + 1); }
+      setMessage(`${quickSummary.name} · reading the working tree…`);
+
+      const [nextChanges, nextSummary] = await working;
+      if (requestId !== historyRequestRef.current) return;
+      loadedStampRef.current.set(repositoryPath, stamp);
+      loadedGitStampRef.current.set(repositoryPath, gitStamp);
+      setSummary(nextSummary);
+      setChanges(nextChanges);
       setRefreshKey((value) => value + 1);
       if (nextChanges.length === 0) { setWipSelected(false); setWipDiff(null); }
-      setUntrusted((current) => (current?.path === repositoryPath ? null : current));
       setMessage(`Refreshed ${nextSummary.name}`);
     } catch (error) {
       if (isAbandoned(error) || requestId !== historyRequestRef.current) return;
@@ -289,8 +326,10 @@ export default function App() {
         setUntrusted({ path: repositoryPath, directory });
         setMessage(`Git refuses ${directory ?? repositoryPath}: the folder belongs to another user`);
       } else {
-        setMessage(text);
+        report(text, "error");
       }
+      // Could not be opened at all: back to what was shown before.
+      if (fresh && shownPathRef.current === repositoryPath && !snapshotsRef.current.has(repositoryPath)) leaveOpening.current(path);
     } finally {
       if (requestId === historyRequestRef.current) { setBusy(false); setRevalidating(false); setOpening(null); }
     }
@@ -302,6 +341,14 @@ export default function App() {
   // Working-tree edits reload the status only; HEAD, ref or operation changes
   // (a commit, checkout, fetch or rebase elsewhere) reload the graph as well.
   const [liveTick, setLiveTick] = useState(0);
+  // Back from a repository that did not open: the one shown before, or the start page.
+  const leaveOpening = useRef<(previous: string) => void>(() => undefined);
+  leaveOpening.current = (previous) => {
+    historyRequestRef.current += 1;
+    setOpening(null); setBusy(false); setRevalidating(false);
+    setPath(""); setSummary(null); setHistorySegments([]); setSelectedCommit(null); setChanges([]); setBranches([]);
+    if (previous && snapshotsRef.current.has(previous)) void refresh(previous);
+  };
   const liveRef = useRef({ busy, atTop: true, refresh });
   liveRef.current = { busy, atTop: historySegments.length <= 1 && (historySegments[0]?.offset ?? 0) === 0, refresh };
   useEffect(() => {
@@ -378,7 +425,7 @@ export default function App() {
       if (requestId !== historyRequestRef.current) return;
       setHistorySegments((current) => addHistoryPage(current, offset, page, "older"));
     } catch (error) {
-      setMessage(String(error));
+      report(String(error), "error");
     } finally {
       if (requestId === historyRequestRef.current) setHistoryLoadingDirection(null);
     }
@@ -394,7 +441,7 @@ export default function App() {
       if (requestId !== historyRequestRef.current) return;
       setHistorySegments((current) => addHistoryPage(current, offset, page, "newer"));
     } catch (error) {
-      setMessage(String(error));
+      report(String(error), "error");
     } finally {
       if (requestId === historyRequestRef.current) setHistoryLoadingDirection(null);
     }
@@ -477,14 +524,12 @@ export default function App() {
     });
   const clearListedRepositories = (workspaceId: string) => updateWorkspace(workspaceId, () => []);
 
-  // Stops waiting for a repository that is still opening; the one shown before
-  // (if any) stays.
+  // Stops waiting for a repository that is still opening, and goes back to the
+  // one shown before (if any).
   const cancelOpening = () => {
     if (!opening) return;
-    historyRequestRef.current += 1;
     abandonRepositoryReads(opening.path);
-    setOpening(null);
-    setBusy(false);
+    leaveOpening.current(opening.previous);
     setMessage("Opening cancelled");
   };
 
@@ -581,7 +626,7 @@ export default function App() {
       setMessage(`${action} completed`);
       return true;
     } catch (error) {
-      setMessage(String(error));
+      report(String(error), "error");
       return false;
     } finally {
       setBusy(false);
@@ -591,9 +636,9 @@ export default function App() {
   const copyCommitSha = useCallback(async (commit: string) => {
     try {
       await navigator.clipboard?.writeText(commit);
-      setMessage(`Copied ${commit.slice(0, 8)} to the clipboard`);
+      report(`Copied ${commit.slice(0, 8)} to the clipboard`, "success");
     } catch {
-      setMessage(`Commit ${commit}`);
+      report(`Commit ${commit}`);
     }
   }, []);
 
@@ -976,6 +1021,9 @@ export default function App() {
     { id: "open", title: "Open repository", category: "File", keywords: ["folder", "repo"], run: () => void openRepository() },
     { id: "clone", title: "Clone repository", category: "File", keywords: ["remote", "url"], run: () => void cloneRepository() },
     { id: "refresh", title: "Refresh repository", category: "Repository", shortcut: "F5", disabled: !path, run: () => void refresh() },
+    { id: "help-guide", title: "Help: user guide", category: "Help", keywords: ["documentation", "manual", "readme"], run: () => setHelpDoc("guide") },
+    { id: "help-tutorial", title: "Help: tutorial", category: "Help", keywords: ["documentation", "getting started"], run: () => setHelpDoc("tutorial") },
+    { id: "help-theory", title: "Help: how Chrono works", category: "Help", keywords: ["documentation", "theory of operation"], run: () => setHelpDoc("theory") },
     { id: "fetch", title: "Fetch all remotes", category: "Remote", disabled: !path || remoteCount === 0, run: () => void runRepositoryAction("Fetch", () => api.fetch(path)) },
     { id: "pull", title: "Pull current branch (fast-forward only)", category: "Remote", disabled: !path || remoteCount === 0 || operationActive, run: () => runPull("ff-only") },
     { id: "pull-ff", title: "Pull (fast-forward if possible)", category: "Remote", disabled: !path || remoteCount === 0 || operationActive, run: () => runPull("ff") },
@@ -1047,7 +1095,9 @@ export default function App() {
     { id: "open", label: "Open", icon: "folderOpen", run: () => void openRepository() },
     { id: "clone", label: "Clone", icon: "download", run: cloneRepository },
     { id: "terminal", label: "Terminal", icon: "terminal", disabled: !path, run: () => setTerminalOpen(true) },
+    { id: "refresh", label: "Refresh", icon: "refresh", disabled: !path, run: () => void refresh() },
     { id: "commands", label: "All commands", icon: "command", run: () => setPalette(true) },
+    { id: "help", label: "Help", icon: "info", run: () => setHelpDoc("guide") },
     { id: "settings", label: "Settings", icon: "settings", disabled: !path, run: () => { hideTerminal(); setView("settings"); } },
     { id: "server", label: "Chrono server", icon: "cloud", run: () => setConnectionOpen(true) },
   ];
@@ -1145,6 +1195,10 @@ export default function App() {
           onSelectRepository={(target) => void openRepoTab(target)}
           onOpenFolder={() => void openRepository()}
           onClone={cloneRepository}
+          onRefresh={() => void refresh()}
+          refreshing={Boolean(path) && (busy || revalidating)}
+          onHelp={setHelpDoc}
+          onShortcuts={() => setKeybindingsOpen(true)}
         />
         {path && (dirtyCount > 0 || conflictCount > 0) && view !== "history" && view !== "changes" && (
           <div className="gk-dirty-banner">
@@ -1191,9 +1245,9 @@ export default function App() {
           />
         )}
 
-        <section className="ux-content" aria-live="polite">
+        <section className={`ux-content${opening ? " is-opening" : ""}`} aria-live="polite">
           <ErrorBoundary label="This view" resetKey={`${path}|${view}`}>
-          {opening && <RepositoryOpening key={opening.path} path={opening.path} since={opening.since} overlay={Boolean(path)} onCancel={cancelOpening} />}
+          {opening && <RepositoryOpening key={opening.path} path={opening.path} since={opening.since} onCancel={cancelOpening} />}
           {!path && view !== "cherry" && busy && repoTabs.length > 0 && !opening && (
             <div className="ux-welcome is-loading" role="status">
               <div className="ux-welcome-mark"><i className="ux-spinner" /></div>
@@ -1258,6 +1312,7 @@ export default function App() {
                 historyHasNewer={historyHasNewer} historyHasMore={historyHasMore} historyLoading={historyLoading} historyLoadingDirection={historyLoadingDirection} onLoadNewer={loadNewerHistory} onLoadMore={loadOlderHistory}
                 wipNode={{ count: dirtyCount, conflicts: conflictCount, branch: summary?.branch ?? null, selected: wipSelected, onSelect: () => { setWipSelected(true); setPhonePage("commit"); } }}
                 scrollTo={scrollTo}
+                showDiff={!phone || twoPane || phonePage === "details"}
                 extraActions={graphExtraActions}
                 onCheckoutRef={(ref) => {
                   if (ref.kind === "tag") return runRepositoryAction(`Checkout ${ref.name}`, () => api.workflow(path, { operation: "checkout_tag", args: [ref.name] }));
@@ -1321,7 +1376,7 @@ export default function App() {
               onCheckout={async (branch) => { await api.switchBranch(path, branch); await refresh(); }}
               onCreate={async (branch) => { await api.createBranch(path, branch); await refresh(); }}
               onDelete={async (branch, force) => { const result = await api.deleteBranch(path, branch, force); await refresh(); return result; }}
-              onNotify={(message) => setMessage(message)}
+              onNotify={report}
             />
           )}
           {path && view === "refs" && (
@@ -1332,7 +1387,7 @@ export default function App() {
               onCheckoutRemote={async (remoteBranch) => { await api.checkoutRemoteBranch(path, remoteBranch); await refresh(); }}
               onCheckoutTag={async (tag) => { await api.workflow(path, { operation: "checkout_tag", args: [tag] }); await refresh(); }}
               onOpenWorktree={refresh}
-              onNotify={(message) => setMessage(message)}
+              onNotify={report}
               onRefresh={async () => { await refresh(); }}
             />
           )}
@@ -1435,6 +1490,7 @@ export default function App() {
       {/* v6 GitKraken-style additions: integrated terminal, git executor log, keybindings, toasts */}
       <TerminalPanel ref={terminalRef} open={terminal !== "closed"} hidden={terminal === "hidden"} repositoryPath={path || undefined} />
       <GitLogModal open={gitLogOpen} onClose={() => setGitLogOpen(false)} />
+      <HelpDialog doc={helpDoc} onDoc={setHelpDoc} onClose={() => setHelpDoc(null)} />
       <KeyBindingsModal open={keybindingsOpen} onClose={() => setKeybindingsOpen(false)} onZoom={(direction) => zoom(direction)} />
       <ToastHost />
       {pushCheck && path && (

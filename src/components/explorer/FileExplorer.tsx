@@ -271,7 +271,7 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
     const first = Math.max(0, Math.floor((viewport.top - rowOffset) / rowHeight) - OVERSCAN);
     const last = Math.min(total, Math.ceil((viewport.top + viewport.height) / rowHeight) + OVERSCAN);
     return { start: first, end: last, topSpacer: first * rowHeight, bottomSpacer: (total - last) * rowHeight };
-  }, [entries.length, viewport]);
+  }, [entries.length, viewport, rowHeight, rowOffset]);
 
   const byPath = useMemo(() => new Map((listing?.entries ?? []).map((entry) => [entry.path, entry])), [listing]);
   const selectedEntries = selection.map((path) => byPath.get(path)).filter((entry): entry is ExplorerEntry => Boolean(entry));

@@ -9,6 +9,7 @@ import type { ForkStatus } from "../../types";
 import { forkBadge } from "../ForksView";
 import { api } from "../../api";
 import { pushTargetItems } from "./pushTargetMenu";
+import { HELP_DOCS, PROJECT_URL, type HelpDoc } from "../HelpDialog";
 
 type Props = {
   path: string;
@@ -55,6 +56,12 @@ type Props = {
   onSelectRepository?: (path: string) => void;
   onOpenFolder?: () => void;
   onClone?: () => void;
+  /** Reads the repository from Git again (F5). */
+  onRefresh: () => void;
+  /** A refresh, or any other reading of the repository, is running. */
+  refreshing: boolean;
+  onHelp: (doc: HelpDoc) => void;
+  onShortcuts: () => void;
 };
 
 const PULL_LABEL: Record<PullMode, string> = {
@@ -67,10 +74,10 @@ const PULL_LABEL: Record<PullMode, string> = {
 
 const NO_REMOTE = "This repository has no remote. Add one with the + next to REMOTE in the left panel.";
 
-function ToolButton({ icon, label, onClick, disabled, title, badge, active, caret, onCaret }: { icon: IconName; label: string; onClick: () => void; disabled?: boolean; title?: string; badge?: number; active?: boolean; caret?: boolean; onCaret?: (event: ReactMouseEvent<HTMLButtonElement>) => void }) {
+function ToolButton({ icon, label, onClick, disabled, title, badge, active, spinning, caret, onCaret }: { icon: IconName; label: string; onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void; disabled?: boolean; title?: string; badge?: number; active?: boolean; spinning?: boolean; caret?: boolean; onCaret?: (event: ReactMouseEvent<HTMLButtonElement>) => void }) {
   return (
     <div className={`gk-tool${caret ? " has-caret" : ""}`}>
-      <button type="button" className={`gk-tool-button${active ? " is-active" : ""}`} disabled={disabled} onClick={onClick} title={title ?? label} aria-label={label}>
+      <button type="button" className={`gk-tool-button${active ? " is-active" : ""}${spinning ? " is-spinning" : ""}`} disabled={disabled} onClick={onClick} title={title ?? label} aria-label={label}>
         <span className="gk-tool-icon"><Icon name={icon} />{badge ? <i className="gk-tool-badge">{badge}</i> : null}</span>
         <span className="gk-tool-label">{label}</span>
       </button>
@@ -92,6 +99,21 @@ export function GkToolbar(props: Props) {
   const anchor = (event: ReactMouseEvent<HTMLElement>) => {
     const rect = (event.currentTarget.closest(".gk-tool, .gk-picker") ?? event.currentTarget).getBoundingClientRect();
     return { clientX: rect.left, clientY: rect.bottom + 2, preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation() };
+  };
+
+  const helpMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const web = (url: string) => () => { window.open(url, "_blank", "noopener,noreferrer"); };
+    menu.open(anchor(event), [
+      { kind: "header", id: "docs", label: "Documentation" },
+      ...HELP_DOCS.map((doc): MenuItem => ({ id: doc.id, label: doc.label, icon: "file", hint: doc.hint, onSelect: () => props.onHelp(doc.id) })),
+      { id: "shortcuts", label: "Keyboard shortcuts", icon: "command", onSelect: props.onShortcuts },
+      { kind: "separator", id: "s" },
+      { id: "project", label: "Chrono on GitHub", icon: "external", onSelect: web(PROJECT_URL) },
+      { id: "releases", label: "Release notes", icon: "external", onSelect: web(`${PROJECT_URL}/releases`) },
+      { id: "issue", label: "Report a problem", icon: "external", onSelect: web(`${PROJECT_URL}/issues/new`) },
+      { kind: "separator", id: "s2" },
+      { id: "version", label: `Chrono ${__APP_VERSION__}`, disabled: true },
+    ], "Help");
   };
 
   const pullMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
@@ -180,12 +202,12 @@ export function GkToolbar(props: Props) {
         ))}
         <button type="button" className="gk-picker" onClick={repositoryPicker} title={summary?.path ?? "Open a repository"}>
           <small>repository</small>
-          <strong><Icon name={props.superprojects?.length ? "submodule" : "repository"} />{summary?.name ?? "Open repository"}<Icon name="chevronDown" /></strong>
+          <strong><Icon name={props.superprojects?.length ? "submodule" : "repository"} />{summary?.name ?? (path ? path.split(/[\\/]/).filter(Boolean).pop() : "Open repository")}<Icon name="chevronDown" /></strong>
         </button>
         <Icon name="chevronRight" className="gk-picker-sep" />
         <button type="button" className="gk-picker" disabled={!path} onClick={branchPicker} title="Switch branch">
           <small>branch</small>
-          <strong><Icon name="branch" />{summary?.branch ?? (path ? "detached HEAD" : "—")}<Icon name="chevronDown" /></strong>
+          <strong><Icon name="branch" />{summary ? summary.branch ?? "detached HEAD" : path ? "…" : "—"}<Icon name="chevronDown" /></strong>
         </button>
         {path && current?.upstream && (
           <span className="gk-sync-pill" title={`Tracking ${current.upstream}`}>
@@ -215,9 +237,11 @@ export function GkToolbar(props: Props) {
       </div>
 
       <div className="gk-toolbar-actions gk-toolbar-right">
+        <ToolButton icon="refresh" label="Refresh" disabled={!path} spinning={props.refreshing} onClick={props.onRefresh} title={props.refreshing ? "Reading the repository…" : "Read the repository from Git again: history, branches and changes (F5)"} />
         <ToolButton icon="folder" label="Explorer" disabled={!path} onClick={props.onExplorer} title="TortoiseGit-style working copy explorer" />
         <ToolButton icon="terminal" label="Terminal" active={props.terminalOpen} disabled={!path} onClick={props.onTerminal} title="Toggle terminal (Ctrl+T)" />
         <ToolButton icon="command" label="Commands" onClick={props.onSearch} title="Command palette — every action, fuzzy search (Ctrl+Shift+P)" />
+        <ToolButton icon="info" label="Help" onClick={helpMenu} title="Documentation, keyboard shortcuts and the project page" />
       </div>
       {menu.element}
     </header>

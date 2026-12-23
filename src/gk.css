@@ -1226,3 +1226,40 @@ html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid
 .pc-issue p { overflow-wrap: anywhere; }
 .fx-details { margin-top: 10px; font-size: 12px; color: var(--gk-grey); }
 .fx-details pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+
+/* Help: the documentation inside the app (HelpDialog.tsx). */
+.help-dialog { width: min(1080px, calc(100vw - 40px)); height: min(860px, calc(100vh - 40px)); display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.help-dialog > header { display: flex !important; align-items: center; justify-content: space-between; gap: 12px; }
+.help-tabs { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.help-tabs button { flex: none; height: 30px; padding: 0 12px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--gk-grey); font-size: 12.5px; }
+.help-tabs button:hover { color: inherit; background: #ffffff0d; }
+.help-tabs button.is-active { border-color: var(--gk-line); background: var(--gk-bg-2); color: inherit; font-weight: 600; }
+.help-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); min-height: 0; }
+.help-layout > .help-body:only-child { grid-column: 1 / -1; }
+.help-contents { display: flex; flex-direction: column; gap: 1px; padding: 12px 8px; overflow: auto; border-right: 1px solid var(--gk-line); }
+.help-contents button { padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--gk-grey); font-size: 12px; text-align: left; }
+.help-contents button:hover { background: #ffffff0d; color: inherit; }
+.help-body { min-width: 0; padding: 8px 28px 40px; overflow: auto; font-size: 13.5px; line-height: 1.6; user-select: text; }
+.help-body > div { max-width: 780px; }
+.help-body h1 { margin: 18px 0 10px; font-size: 24px; }
+.help-body h2 { margin: 30px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--gk-line); font-size: 19px; scroll-margin-top: 8px; }
+.help-body h3 { margin: 22px 0 6px; font-size: 15.5px; scroll-margin-top: 8px; }
+.help-body h4, .help-body h5 { margin: 16px 0 4px; font-size: 13.5px; }
+.help-body p, .help-body ul, .help-body ol, .help-body blockquote { margin: 8px 0; }
+.help-body ul, .help-body ol { padding-left: 22px; }
+.help-body li { margin: 3px 0; }
+.help-body li.is-nested { margin-left: 20px; list-style-type: circle; }
+.help-body a { color: var(--gk-teal); }
+.help-body code { padding: 1px 5px; border-radius: 4px; background: #ffffff12; font-family: var(--ux-mono); font-size: .9em; }
+.help-body pre { margin: 10px 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--gk-line); border-radius: 6px; background: var(--gk-bg-0); }
+.help-body pre code { padding: 0; background: transparent; font-size: 12px; line-height: 1.5; }
+.help-body blockquote { padding: 6px 12px; border-left: 3px solid var(--gk-teal); background: #ffffff08; color: #c7ced8; }
+.help-body hr { margin: 22px 0; border: 0; border-top: 1px solid var(--gk-line); }
+.help-figure { color: var(--gk-grey); font-size: .92em; }
+.help-table { margin: 10px 0; overflow-x: auto; }
+.help-table table { border-collapse: collapse; font-size: 12.5px; }
+.help-table th, .help-table td { padding: 5px 10px; border: 1px solid var(--gk-line); text-align: left; vertical-align: top; }
+.help-table th { background: var(--gk-bg-2); }
+.gk-tool-button.is-spinning .ux-icon { animation: gk-refresh-spin .9s linear infinite; }
+@keyframes gk-refresh-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .gk-tool-button.is-spinning .ux-icon { animation: none; opacity: .6; } }
