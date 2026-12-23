@@ -54,7 +54,7 @@ if (-not $nodeVer) {
   Write-Host ('Node.js ' + $nodeVer)
 }
 
-# --- JDK 21+ (Capacitor 7 compiles for Java 21; JDK 17 fails with "invalid source release: 21") ---
+# --- JDK 21+ (Capacitor 8 compiles for Java 21; JDK 17 fails with "invalid source release: 21") ---
 Step 'Checking Java (JDK 21+)'
 function Test-JavaOk {
   try {
@@ -118,7 +118,7 @@ if (-not (Test-SdkOk $sdk)) {
     $env:ANDROID_HOME = $defaultDir
     [Environment]::SetEnvironmentVariable('ANDROID_HOME', $defaultDir, 'User')
     Write-Host 'Accepting SDK licenses and installing platform + build-tools (this can take a while)...'
-    & $sdkmanager --sdk_root=$defaultDir --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" | Out-Null
+    & $sdkmanager --sdk_root=$defaultDir --install "platform-tools" "platforms;android-36" "build-tools;35.0.0" | Out-Null
   } catch {
     throw ("Could not bootstrap the Android SDK automatically (" + $_.Exception.Message + "). " + "Install Android Studio (https://developer.android.com/studio) or the SDK command-line tools, set ANDROID_HOME, and run starter-android.ps1 again.")
   }

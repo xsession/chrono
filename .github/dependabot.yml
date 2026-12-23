@@ -36,6 +36,10 @@ updates:
     directory: "/android"
     schedule:
       interval: monthly
+    ignore:
+      # Goes with the Android Gradle plugin: Capacitor's upgrade guide names both.
+      - dependency-name: "gradle-wrapper"
+        update-types: ["version-update:semver-major"]
     groups:
       android:
         patterns: ["*"]

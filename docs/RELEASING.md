@@ -69,7 +69,8 @@ and `libcups` besides GTK and NSS, and they are listed for `.deb`, `.rpm` and
   - an unpacked Linux desktop build, whose backend is started to check it runs;
   - the server tarball;
   - a Docker image, checked to require its token;
-  - a debug Android APK (on pushes only).
+  - a debug Android APK (on pull requests only when they touch the Android
+    app or the npm packages).
 
 Dependabot keeps npm, GitHub Actions, Docker and Gradle dependencies current.
 
@@ -91,7 +92,7 @@ packages.
 
 ## Troubleshooting local builds
 
-- **Android: "invalid source release: 21".** Capacitor 7 compiles for Java 21;
+- **Android: "invalid source release: 21".** Capacitor 8 compiles for Java 21;
   build with JDK 21 or newer (`JAVA_HOME`). The starters check for it.
 - **Windows: makensis "error creating mmap".** NSIS is 32-bit and keeps its
   working files in `%TEMP%`; free space on that drive (usually C:).

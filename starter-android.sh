@@ -51,7 +51,7 @@ fi
 echo "node $(node --version), npm $(npm --version)"
 
 step "Checking Java (JDK 21+)"
-# Capacitor 7 compiles for Java 21; JDK 17 fails with "invalid source release: 21".
+# Capacitor 8 compiles for Java 21; JDK 17 fails with "invalid source release: 21".
 if ! java -version 2>&1 | head -1 | grep -Eq 'version "(2[1-9]|[3-9][0-9])'; then
   echo "JDK 21+ not found - installing..."
   if have brew; then
@@ -89,7 +89,7 @@ if [ ! -f "$SDK/platform-tools/adb" ] && [ ! -f "$SDK/platform-tools/adb.exe" ];
   rm -rf "$UNZIP_DIR"
   export ANDROID_HOME="$SDK"
   yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
-  "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+  "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "platform-tools" "platforms;android-36" "build-tools;35.0.0"
   echo "Android SDK installed at $SDK (set ANDROID_HOME in your shell profile to persist it)."
 else
   echo "Android SDK: $SDK"

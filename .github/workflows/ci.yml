@@ -181,11 +181,31 @@ jobs:
           curl -fsS -X POST -H 'Content-Type: application/json' -H 'Authorization: Bearer ci-token' -d '{}' http://127.0.0.1:1421/api/load_workspaces
           docker logs chrono
 
+  # Pull requests build the Android app only when they can affect it.
+  android-changes:
+    name: Android affected?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # the merge commit and the branch it goes into
+      - id: changes
+        run: |
+          build=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only HEAD^1 HEAD > changed.txt
+            grep -qE '^(android/|package(-lock)?\.json$|capacitor\.config\.ts$|\.github/workflows/ci\.yml$)' changed.txt || build=false
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   android:
     name: Android companion (debug APK)
     runs-on: ubuntu-latest
-    needs: test
-    if: github.event_name != 'pull_request'
+    needs: [test, android-changes]
+    if: needs.android-changes.outputs.build == 'true'
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7

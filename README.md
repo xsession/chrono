@@ -41,7 +41,7 @@ The same clips with title cards make an [80-second video tour](docs/video/chrono
 - React 19 + TypeScript
 - Vite (frontend dev server + production build)
 - Electron (optional desktop shell)
-- Capacitor 7 (optional Android companion)
+- Capacitor 8 (optional Android companion, Android 7.0 and newer)
 - Native Git CLI on the server host (all git logic is TypeScript wrappers over `git`)
 
 ## Architecture
@@ -115,7 +115,7 @@ Browser (React 19)  ──WebSocket /api/rpc──────▶  Node server (
 - Node.js 22+
 - Git 2.38+ recommended (required for rebase `--update-refs`)
 - Electron desktop: nothing extra (the starter installs it)
-- Android companion: JDK 21+ (Capacitor 7) and the Android SDK
+- Android companion: JDK 21+ (Capacitor 8) and the Android SDK
 
 The Git Intelligence view includes offline history search/compare/range review,
 repository-health, file history/blame/contributor/activity views plus a
@@ -782,7 +782,7 @@ other process needed.
 ## Android (companion)
 
 The starter installs Node 22+, JDK 21+ and the Android SDK as needed, then
-builds the debug APK (Capacitor 7 compiles for Java 21, so JDK 17 fails with
+builds the debug APK (Capacitor 8 compiles for Java 21, so JDK 17 fails with
 "invalid source release: 21"):
 
 ```bash
@@ -849,5 +849,5 @@ The shell smoke tests create temporary Git repositories and do not modify your o
 - Clone/fetch/push accept optional username+token in the request for HTTPS
   credentials (embedded in the clone URL); otherwise the server's git
   credential helpers are used.
-- The Android companion requires the Chrono server to be reachable over HTTPS
+- The Android companion needs Android 7.0 or newer, and the Chrono server to be reachable over HTTPS
   (Capacitor uses an https scheme and disallows mixed content).

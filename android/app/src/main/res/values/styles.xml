@@ -13,6 +13,8 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- Behind the status and navigation bars: the colour of the app itself. -->
+        <item name="android:windowBackground">@color/appBackground</item>
     </style>
 
 
