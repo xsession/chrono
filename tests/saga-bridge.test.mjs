@@ -1,5 +1,5 @@
 // v6 saga bridge + deep-link routing tests (GitKraken RE §11).
-import { build } from "esbuild";
+import { build } from "vite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,8 +26,8 @@ fs.writeFileSync(entry, [
   "export { parseDeepLink, routeDeepLink } from \"" + root.replace(/\\/g, "/") + "/src/deeplink\";",
 ].join("\n"));
 
-const bundle = await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "node", write: false });
-const modUrl = `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`;
+const bundle = await build({ configFile: false, logLevel: "silent", ssr: { noExternal: true }, build: { ssr: entry, write: false } });
+const modUrl = `data:text/javascript;base64,${Buffer.from(bundle.output[0].code).toString("base64")}`;
 const { buildSagaHandlers, sagaBus, setSagaActions, ALL_REQUESTABLE_SAGAS, parseDeepLink, routeDeepLink } = await import(modUrl);
 
 // --- 1. Registry exhaustiveness (GitKraken RE: every requestable wire name) ----

@@ -1,14 +1,4 @@
-import fs from 'node:fs';
-import vm from 'node:vm';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
-const ts = require("typescript");
-
-const source = fs.readFileSync(new URL('../src/conflictMarkers.ts', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const module = { exports: {} };
-vm.runInNewContext(`(function(module,exports,require){${compiled}\n})(module,module.exports,require);`, { module, require, console });
-const { parseConflictBlocks, replaceConflictBlock } = module.exports;
+import { parseConflictBlocks, replaceConflictBlock } from '../src/conflictMarkers.ts';
 
 function assert(condition, message) { if (!condition) throw new Error(message); }
 

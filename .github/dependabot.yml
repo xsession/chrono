@@ -10,15 +10,32 @@ updates:
         patterns: ["react", "react-dom", "@types/react*"]
       build-tooling:
         patterns: ["vite", "@vitejs/*", "typescript", "electron", "electron-builder"]
+      # Its three packages only work together, in the same major version.
+      capacitor:
+        patterns: ["@capacitor/*"]
+    ignore:
+      # Follows the Node version the app runs on (NODE_VERSION in the workflows).
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: "/"
     schedule:
       interval: monthly
+    ignore:
+      # A new Node major is moved to by hand, together with the workflows.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: gradle
     directory: "/android"
     schedule:
       interval: monthly
+    groups:
+      android:
+        patterns: ["*"]
