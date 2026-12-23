@@ -3,6 +3,7 @@ contextBridge.exposeInMainWorld("chronoDesktop", {
   pickDirectory: () => ipcRenderer.invoke("chrono:pick-directory"),
   platform: process.platform,
   invokeSaga: (name, payload) => ipcRenderer.invoke("chrono:invoke-saga", name, payload),
+  spellLanguages: (languages) => ipcRenderer.invoke("chrono:spell-languages", languages),
   relaunch: () => ipcRenderer.invoke("chrono:relaunch"),
   quit: () => ipcRenderer.invoke("chrono:quit"),
   onDeepLink: (callback) => {

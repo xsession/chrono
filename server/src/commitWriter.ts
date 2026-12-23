@@ -284,7 +284,7 @@ export async function draftCommitMessage(
       const answer = await aiComplete({
         system: "You write Git commit messages. Follow the instructions exactly and return only the JSON object.",
         prompt,
-        maxTokens: 180,
+        maxTokens: 500,
         timeoutMs: mode === "auto" ? undefined : 60_000,
         ollamaModel: requestedModel?.trim() ? model : null,
       });

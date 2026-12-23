@@ -16,6 +16,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { enableHook, findHook, hooksFolder } from "./hookSteps.ts";
 import { AppError, invalidError } from "./lib/errors.ts";
 import {
   checked,
@@ -383,20 +384,17 @@ const HOOK_NAMES = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-comm
 
 export interface HookInfo { name: string; path: string; exists: boolean; executable: boolean; size: number; preview: string }
 
-async function hooksDir(root: string): Promise<string> {
-  return path.resolve(root, (await checkedStdout(root, ["rev-parse", "--git-path", "hooks"])).trim());
-}
-
 export async function listHooks(inputPath: string): Promise<{ dir: string; hooksPath: string; hooks: HookInfo[] }> {
   const root = await repositoryRoot(inputPath);
-  const dir = await hooksDir(root);
+  const dir = await hooksFolder(root);
   const hooks: HookInfo[] = [];
   for (const name of HOOK_NAMES) {
     const file = path.join(dir, name);
     try {
-      const info = await fs.stat(file);
-      const preview = (await fs.readFile(file, "utf8")).slice(0, 2000);
-      hooks.push({ name, path: file, exists: true, executable: (info.mode & 0o111) !== 0, size: info.size, preview });
+      const found = await findHook(dir, name);
+      if (!found) throw new Error("not installed");
+      const preview = (await fs.readFile(found.file, "utf8")).slice(0, 2000);
+      hooks.push({ name, path: found.file, exists: true, executable: found.enabled, size: found.size, preview });
     } catch {
       hooks.push({ name, path: file, exists: false, executable: false, size: 0, preview: "" });
     }
@@ -407,10 +405,7 @@ export async function listHooks(inputPath: string): Promise<{ dir: string; hooks
 export async function setHookEnabled(inputPath: string, name: string, enabled: boolean): Promise<void> {
   if (!HOOK_NAMES.includes(name)) throw invalidError("unknown hook");
   const root = await repositoryRoot(inputPath);
-  const file = path.join(await hooksDir(root), name);
-  const info = await fs.stat(file).catch(() => null);
-  if (!info) throw invalidError(`${name} hook does not exist`);
-  await fs.chmod(file, enabled ? info.mode | 0o755 : info.mode & ~0o111);
+  await enableHook(await hooksFolder(root), name, enabled);
 }
 
 export interface HookCommitResult {
@@ -471,7 +466,9 @@ export async function commitWithHooks(inputPath: string, options: { message: str
     return { ok: true, commit: sha, nested, output, exitCode: 0, hookFailed: null, activeHooks };
   }
   const nothing = /nothing to commit|no changes added/i.test(output);
-  const hookFailed = nothing || options.noVerify ? null : activeHooks.find((hook) => hook === "pre-commit" || hook === "commit-msg" || hook === "pre-merge-commit") ?? null;
+  // The hooks Chrono writes say which of them stopped the commit.
+  const named = /^chrono: .* failed \(([a-z-]+)\): the commit was stopped$/m.exec(output)?.[1];
+  const hookFailed = nothing || options.noVerify ? null : named ?? activeHooks.find((hook) => hook === "pre-commit" || hook === "commit-msg" || hook === "pre-merge-commit") ?? null;
   return { ok: false, commit: null, nested, output, exitCode: out.code, hookFailed, activeHooks };
 }
 

@@ -36,6 +36,21 @@ const DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
 const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
 const DEFAULT_OLLAMA_MODEL = process.env.CHRONO_LOCAL_AI_MODEL?.trim() || "qwen2.5:3b";
 
+/** What the assistant is told when the user has not written anything else. */
+export const DEFAULT_SYSTEM_PROMPT = `Write for a developer who knows this project but has not seen the change.
+Say what changed and why it matters, not what every line does.
+Rely only on the changes you are given: never invent behaviour, tests, reasons or issue numbers.
+Name the affected module, file or function when it helps.
+Mention a risk or a breaking change only when the changes show one.
+Use plain, precise words and short sentences, without praise or filler.`;
+
+/** Fits both commit styles (Conventional Commits and plain subjects). */
+export const DEFAULT_COMMIT_TEMPLATE = `<subject: what the change does, imperative, at most 72 characters>
+
+<why the change was needed and what is different now; leave out for a small change>
+
+- <one line for each further notable change; leave out if there is none>`;
+
 export interface StoredSettings {
   provider: AiProvider;
   ollamaUrl: string;
@@ -65,6 +80,8 @@ export interface StoredSettings {
   systemPrompt: string;
   /** Format AI commit messages must follow (issue #16). */
   commitTemplate: string;
+  /** The two above were saved by a version that has defaults: empty means empty. */
+  promptsSet?: boolean;
 }
 
 export interface AiSettings {
@@ -92,6 +109,8 @@ export interface AiSettings {
   lockInRam: boolean;
   systemPrompt: string;
   commitTemplate: string;
+  defaultSystemPrompt: string;
+  defaultCommitTemplate: string;
 }
 
 export interface AiResult { text: string; source: "ollama" | "network" | "llamacpp" | "claude"; model: string }
@@ -119,8 +138,9 @@ export async function readStored(): Promise<StoredSettings> {
     lanKey: str(stored.lanKey, "") || undefined,
     autoStart: stored.autoStart !== false,
     lockInRam: stored.lockInRam !== false,
-    systemPrompt: typeof stored.systemPrompt === "string" ? stored.systemPrompt : "",
-    commitTemplate: typeof stored.commitTemplate === "string" ? stored.commitTemplate : "",
+    systemPrompt: str(stored.systemPrompt, stored.promptsSet ? "" : DEFAULT_SYSTEM_PROMPT),
+    commitTemplate: str(stored.commitTemplate, stored.promptsSet ? "" : DEFAULT_COMMIT_TEMPLATE),
+    promptsSet: stored.promptsSet === true,
     provider,
     ollamaUrl: typeof stored.ollamaUrl === "string" && stored.ollamaUrl ? stored.ollamaUrl : DEFAULT_OLLAMA_URL,
     ollamaModel: typeof stored.ollamaModel === "string" && stored.ollamaModel ? stored.ollamaModel : DEFAULT_OLLAMA_MODEL,
@@ -155,6 +175,8 @@ export async function getAiSettings(): Promise<AiSettings> {
     lockInRam: stored.lockInRam,
     systemPrompt: stored.systemPrompt,
     commitTemplate: stored.commitTemplate,
+    defaultSystemPrompt: DEFAULT_SYSTEM_PROMPT,
+    defaultCommitTemplate: DEFAULT_COMMIT_TEMPLATE,
   };
 }
 
@@ -252,6 +274,7 @@ export async function saveAiSettings(update: AiSettingsUpdate): Promise<AiSettin
     if (/\s/.test(update.claudeKey.trim())) throw invalidError("the API key must not contain spaces");
     stored.claudeKey = update.claudeKey.trim();
   }
+  stored.promptsSet = true;
   const file = settingsFile();
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(`${file}.tmp`, JSON.stringify(stored, null, 2), { mode: 0o600 });
@@ -261,12 +284,32 @@ export async function saveAiSettings(update: AiSettingsUpdate): Promise<AiSettin
 }
 
 /** Strip the reasoning some local models print before their answer. */
-const withoutThinking = (text: string) => text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+const withoutThinking = (text: string) => text.replace(/<think>[\s\S]*?(<\/think>|$)/gi, "").trim();
+
+/** Told why there is no answer, for the Test button. */
+type Why = (reason: string) => void;
+const EMPTY_ANSWER = "it answered, but the answer was empty (a model that thinks first may have used up its answer length)";
+/** The message in an error response, as llama-server, LM Studio, vLLM and Ollama write it. */
+async function serverError(response: Response): Promise<string> {
+  const text = await response.text().catch(() => "");
+  try {
+    const { error } = JSON.parse(text) as { error?: string | { message?: string } };
+    const message = typeof error === "string" ? error : error?.message;
+    if (message) return message.slice(0, 300);
+  } catch { /* not JSON */ }
+  return `HTTP ${response.status}`;
+}
+const fetchFailure = (error: unknown) => {
+  if ((error as { name?: string } | null)?.name === "TimeoutError") return "it did not answer in time";
+  const cause = (error as { cause?: { message?: string } } | null)?.cause?.message;
+  return cause || errorMessage(error);
+};
 
 /** POST /v1/chat/completions on an OpenAI-compatible server (llama-server, LM Studio, vLLM…). */
-export async function openAiChat(base: string, request: { model: string; key?: string; system: string; prompt: string; maxTokens: number; timeoutMs: number }): Promise<string | null> {
+export async function openAiChat(base: string, request: { model: string; key?: string; system: string; prompt: string; maxTokens: number; timeoutMs: number; why?: Why }): Promise<string | null> {
+  const deadline = Date.now() + request.timeoutMs;
   try {
-    const response = await fetch(`${base}/v1/chat/completions`, {
+    const ask = () => fetch(`${base}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", ...(request.key ? { authorization: `Bearer ${request.key}` } : {}) },
       body: JSON.stringify({
@@ -276,16 +319,26 @@ export async function openAiChat(base: string, request: { model: string; key?: s
         temperature: 0.2,
         stream: false,
       }),
-      signal: AbortSignal.timeout(request.timeoutMs),
+      signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
     });
+    let response = await ask();
+    let problem = response.ok ? "" : await serverError(response);
+    // llama-server refuses requests until its model is loaded: wait for it.
+    while (response.status === 503 && /loading/i.test(problem) && Date.now() + 1000 < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      response = await ask();
+      problem = response.ok ? "" : await serverError(response);
+    }
     if (response.status === 401 || response.status === 403) throw new AiUnavailableError(`The server at ${base} refused the request (HTTP ${response.status}): check its API key.`);
-    if (!response.ok) return null;
+    if (!response.ok) { request.why?.(problem); return null; }
     const data = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> };
     const content = data.choices?.[0]?.message?.content;
     const text = typeof content === "string" ? withoutThinking(content) : "";
+    if (!text) request.why?.(EMPTY_ANSWER);
     return text || null;
   } catch (error) {
     if (error instanceof AiUnavailableError) throw error;
+    request.why?.(fetchFailure(error));
     return null;
   }
 }
@@ -316,11 +369,13 @@ export async function networkModels(base: string, key?: string | null): Promise<
 
 const OLLAMA_KEEP_ALIVE = "10m";
 const OLLAMA_RENEW_MS = 4 * 60_000;
+/** Ollama itself gives up loading a model after 5 minutes. */
+const OLLAMA_LOAD_MS = 5 * 60_000;
 /** The Ollama model Chrono loaded and keeps loaded, if any. */
 let ollamaLoaded: { url: string; model: string } | null = null;
 
 /** POST /api/generate without a prompt: loads the model (or unloads it with keep_alive 0). */
-async function ollamaKeepAlive(url: string, model: string, keepAlive: string | number, timeoutMs: number): Promise<boolean> {
+async function ollamaKeepAlive(url: string, model: string, keepAlive: string | number, timeoutMs: number, why?: Why): Promise<boolean> {
   try {
     const response = await fetch(`${url}/api/generate`, {
       method: "POST",
@@ -328,9 +383,12 @@ async function ollamaKeepAlive(url: string, model: string, keepAlive: string | n
       body: JSON.stringify({ model, keep_alive: keepAlive }),
       signal: AbortSignal.timeout(timeoutMs),
     });
+    if (response.status === 404) why?.(`it does not have the model ${model}: run \`ollama pull ${model}\``);
+    else if (!response.ok) why?.(await serverError(response));
     await response.body?.cancel().catch(() => undefined);
     return response.ok;
-  } catch {
+  } catch (error) {
+    why?.(fetchFailure(error));
     return false;
   }
 }
@@ -373,7 +431,7 @@ export async function warmUpAi(): Promise<void> {
     llamaPreloaded = true;
     await startLlamaServer(settings).catch((error) => console.warn(`llama-server preload: ${(error as Error).message}`));
   }
-  if (wantOllama && await ollamaKeepAlive(wantOllama.url, wantOllama.model, OLLAMA_KEEP_ALIVE, 120_000)) {
+  if (wantOllama && await ollamaKeepAlive(wantOllama.url, wantOllama.model, OLLAMA_KEEP_ALIVE, OLLAMA_LOAD_MS)) {
     ollamaLoaded = wantOllama;
     scheduleRenewals();
   }
@@ -385,7 +443,10 @@ export async function shutdownAi(): Promise<void> {
   await Promise.all([stopLlamaServer().catch(() => undefined), unloadOllama()]);
 }
 
-async function ollamaComplete(settings: StoredSettings, prompt: string, maxTokens: number, timeoutMs: number): Promise<AiResult | null> {
+async function ollamaComplete(settings: StoredSettings, prompt: string, maxTokens: number, timeoutMs: number, why?: Why): Promise<AiResult | null> {
+  // First the model, which can take minutes, then the question with its own
+  // time limit. Answered at once when the model is already loaded.
+  if (!await ollamaKeepAlive(settings.ollamaUrl, settings.ollamaModel, OLLAMA_KEEP_ALIVE, OLLAMA_LOAD_MS, why)) return null;
   try {
     const response = await fetch(`${settings.ollamaUrl}/api/generate`, {
       method: "POST",
@@ -394,11 +455,13 @@ async function ollamaComplete(settings: StoredSettings, prompt: string, maxToken
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.ok) ollamaLoaded = { url: settings.ollamaUrl, model: settings.ollamaModel };
-    if (!response.ok) return null;
+    if (!response.ok) { why?.(await serverError(response)); return null; }
     const data = await response.json() as { response?: unknown };
-    const text = typeof data.response === "string" ? data.response.trim() : "";
+    const text = typeof data.response === "string" ? withoutThinking(data.response) : "";
+    if (!text) why?.(EMPTY_ANSWER);
     return text ? { text, source: "ollama", model: settings.ollamaModel } : null;
-  } catch {
+  } catch (error) {
+    why?.(fetchFailure(error));
     return null;
   }
 }
@@ -463,36 +526,40 @@ export function withUserPrompt(system: string, userPrompt: string): string {
   return userPrompt.trim() ? `${system}\n\nAdditional instructions from the user (follow them unless they conflict with the required output format):\n${userPrompt.trim()}` : system;
 }
 
-export async function aiComplete(givenRequest: { system: string; prompt: string; maxTokens?: number; timeoutMs?: number; ollamaModel?: string | null }): Promise<AiResult | null> {
+export async function aiComplete(givenRequest: { system: string; prompt: string; maxTokens?: number; timeoutMs?: number; ollamaModel?: string | null; startServer?: boolean; ownPromptOnly?: boolean; why?: Why }): Promise<AiResult | null> {
   const settings = await readStored();
-  const request = { ...givenRequest, system: withUserPrompt(givenRequest.system, settings.systemPrompt) };
+  const request = { ...givenRequest, system: givenRequest.ownPromptOnly ? givenRequest.system : withUserPrompt(givenRequest.system, settings.systemPrompt) };
   if (request.ollamaModel) settings.ollamaModel = request.ollamaModel;
   if (settings.provider === "off") return null;
   if (settings.provider === "claude") return claudeComplete(settings, request.system, request.prompt, request.timeoutMs ?? 90_000);
   if (settings.provider === "network") {
     if (!settings.netUrl) throw new AiUnavailableError("No network AI server is set: enter its address in Settings → AI assistant.");
-    const text = await openAiChat(settings.netUrl, { model: settings.netModel, key: settings.netKey, system: request.system, prompt: request.prompt, maxTokens: request.maxTokens ?? 400, timeoutMs: request.timeoutMs ?? 120_000 });
+    const text = await openAiChat(settings.netUrl, { model: settings.netModel, key: settings.netKey, system: request.system, prompt: request.prompt, maxTokens: request.maxTokens ?? 400, timeoutMs: request.timeoutMs ?? 120_000, why: request.why });
     return text ? { text, source: "network", model: settings.netModel || "server default" } : null;
   }
   if (settings.provider === "llamacpp") {
     // Starts llama-server first if needed (throws AiUnavailableError with the reason).
-    const base = await ensureLlamaServer(settings);
-    const text = await openAiChat(base, { model: settings.activeModel, key: settings.lanKey, system: request.system, prompt: request.prompt, maxTokens: request.maxTokens ?? 400, timeoutMs: request.timeoutMs ?? 180_000 });
+    const base = await ensureLlamaServer(settings, request.startServer);
+    const text = await openAiChat(base, { model: settings.activeModel, key: settings.lanKey, system: request.system, prompt: request.prompt, maxTokens: request.maxTokens ?? 400, timeoutMs: request.timeoutMs ?? 180_000, why: request.why });
     return text ? { text, source: "llamacpp", model: settings.activeModel } : null;
   }
-  return ollamaComplete(settings, `${request.system}\n\n${request.prompt}`, request.maxTokens ?? 400, request.timeoutMs ?? 25_000);
+  return ollamaComplete(settings, `${request.system}\n\n${request.prompt}`, request.maxTokens ?? 400, request.timeoutMs ?? 120_000, request.why);
 }
 
-/** Settings page "Test" button. */
+/** Settings page "Test" button: waits until the model is loaded, however long that takes. */
 export async function testAi(): Promise<{ ok: boolean; message: string; source?: string; model?: string }> {
   const settings = await readStored();
   if (settings.provider === "off") return { ok: false, message: "The AI assistant is off; Chrono uses offline rules." };
+  let reason = "";
   try {
-    const result = await aiComplete({ system: "You are a connectivity check.", prompt: "Reply with the single word: ready", maxTokens: 10, timeoutMs: 60_000 });
+    // Enough tokens for a model that thinks before it answers.
+    const result = await aiComplete({ system: "You are a connectivity check.", prompt: "Reply with the single word: ready", maxTokens: 1024, timeoutMs: 280_000, startServer: true, why: (text) => { reason = text; } });
     if (!result) {
-      const why = settings.provider === "ollama" ? `No answer from Ollama at ${settings.ollamaUrl} (model ${settings.ollamaModel}). Is it running, with the model pulled?`
-        : settings.provider === "network" ? `No answer from ${settings.netUrl}. Is the server running and reachable from this machine?`
-        : settings.provider === "llamacpp" ? "llama-server is running but gave no answer; check its log below."
+      // Worth asking only when the server was not reached at all.
+      const hint = (text: string) => (!reason || /connect|ENOTFOUND|EAI_AGAIN|fetch failed|bad port/i.test(reason) ? `. ${text}` : ".");
+      const why = settings.provider === "ollama" ? `No answer from Ollama at ${settings.ollamaUrl} (model ${settings.ollamaModel})${reason ? `: ${reason}` : ""}${hint("Is it running, with the model pulled?")}`
+        : settings.provider === "network" ? `No answer from ${settings.netUrl}${reason ? `: ${reason}` : ""}${hint("Is the server running and reachable from this machine?")}`
+        : settings.provider === "llamacpp" ? `llama-server is running but gave no answer${reason ? `: ${reason}` : ""}. Its log below may say more.`
         : "Claude did not answer; try again.";
       return { ok: false, message: why };
     }

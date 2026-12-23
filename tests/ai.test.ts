@@ -20,7 +20,7 @@ const initial = await ai.getAiSettings();
 ok(initial.provider === "ollama" && initial.claudeModel === "claude-opus-5-5", "defaults: local Ollama, Claude Opus 5.5 when Claude is chosen");
 ok(!initial.claudeKeySaved && !initial.claudeEnvCredentials, "no credentials yet");
 
-const saved = await ai.saveAiSettings({ provider: "claude", claudeModel: "claude-haiku-5-5", claudeKey: "sk-ant-test-123" });
+const saved = await ai.saveAiSettings({ systemPrompt: "", provider: "claude", claudeModel: "claude-haiku-5-5", claudeKey: "sk-ant-test-123" });
 ok(saved.provider === "claude" && saved.claudeModel === "claude-haiku-5-5" && saved.claudeKeySaved, "saving provider, model and key");
 ok(!JSON.stringify(saved).includes("sk-ant-test-123"), "the key is never returned");
 const file = path.join(temp, "config", "ai.json");

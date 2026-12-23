@@ -10,6 +10,7 @@ import { getDisplayPrefs, setDisplayPrefs, type DisplayPrefs } from "../../displ
 import { notificationsEnabled, setNotificationsEnabled } from "../../notify";
 import { chooseFolder } from "../FolderPicker";
 import { NetworkAiFields, SelfHostedAi } from "./LocalLlmSettings";
+import { HookSteps } from "./HookSteps";
 import { HostingTab } from "./HostingSettings";
 
 type Props = {
@@ -172,7 +173,9 @@ function HooksTab({ repositoryPath, busy, run }: Props) {
   const [tick, setTick] = useState(0);
   useEffect(() => { api.hooks(repositoryPath).then(setData).catch((error) => pushToast(errorText(error), "error")); }, [repositoryPath, tick]);
   return (
-    <Section title="Git hooks" hint="Hooks run on commit, push, merge… When pre-commit or commit-msg fails, Chrono shows the hook output and lets you retry with --no-verify explicitly.">
+    <>
+    <HookSteps repositoryPath={repositoryPath} busy={busy} run={run} refresh={tick} onChanged={() => setTick((value) => value + 1)} />
+    <Section title="All hooks" hint="Hooks run on commit, push, merge… When pre-commit or commit-msg fails, Chrono shows the hook output and lets you retry with --no-verify explicitly.">
       {data && <p className="st-note">Directory: <code>{data.dir}</code>{data.hooksPath ? <> (core.hooksPath = <code>{data.hooksPath}</code>)</> : null}</p>}
       <div className="st-table">
         {data?.hooks.map((hook) => (
@@ -189,6 +192,7 @@ function HooksTab({ repositoryPath, busy, run }: Props) {
         ))}
       </div>
     </Section>
+    </>
   );
 }
 
@@ -257,23 +261,25 @@ function AiTab({ busy, run, repositoryPath }: Pick<Props, "busy" | "run" | "repo
   const [testing, setTesting] = useState(false);
   const load = useCallback((next: AiSettings) => {
     setSettings(next);
-    const { claudeModels: _models, claudeKeySaved: _a, claudeEnvCredentials: _b, netKeySaved: _c, lanKeySaved: _d, ...editable } = next;
+    const { claudeModels: _models, claudeKeySaved: _a, claudeEnvCredentials: _b, netKeySaved: _c, lanKeySaved: _d, defaultSystemPrompt: _e, defaultCommitTemplate: _f, ...editable } = next;
     setFormState(editable);
   }, []);
   useEffect(() => { api.aiSettings().then(load).catch((error) => pushToast(errorText(error), "error")); }, [load]);
   if (!settings) return <Section title="AI assistant"><p className="st-note">Loading…</p></Section>;
   const setForm = (update: AiSettingsUpdate) => setFormState((current) => ({ ...current, ...update }));
   const saveNow = async (extra: AiSettingsUpdate = {}) => {
-    load(await api.saveAiSettings({ ...form, ...extra }));
+    // A key typed but not saved on its own yet is part of what is saved (and tested).
+    load(await api.saveAiSettings({ ...form, ...(provider === "claude" && key.trim() ? { claudeKey: key.trim() } : {}), ...extra }));
+    setKey("");
     setTest(null);
   };
-  const save = (extra: AiSettingsUpdate = {}) => run("Save AI settings", async () => { await saveNow(extra); setKey(""); });
+  const save = (extra: AiSettingsUpdate = {}) => run("Save AI settings", () => saveNow(extra));
   const credentials = settings.claudeKeySaved ? "an API key saved here" : settings.claudeEnvCredentials ? "ANTHROPIC_API_KEY from the server's environment" : "none found yet (an `ant auth login` profile also works)";
   const provider = form.provider ?? settings.provider;
   return (
     <Section title="AI assistant" hint="Drafts commit messages (✨ Draft message) and explains commits and working changes. Without a provider, Chrono uses offline rules." actions={
       <>
-        <button type="button" className="ux-button" disabled={busy || testing} title="Saves, then asks the provider for a one-word answer" onClick={async () => { setTesting(true); try { await saveNow(); setTest(await api.testAi()); } catch (error) { setTest({ ok: false, message: errorText(error) }); } finally { setTesting(false); } }}>{testing ? "Testing…" : "Save & test"}</button>
+        <button type="button" className="ux-button" disabled={busy || testing} title="Saves, waits until the model is loaded, then asks it for a one-word answer" onClick={async () => { setTesting(true); setTest(null); try { await saveNow(); setTest(await api.testAi()); } catch (error) { setTest({ ok: false, message: errorText(error) }); } finally { setTesting(false); } }}>{testing ? "Testing…" : "Save & test"}</button>
         <button type="button" className="ux-primary-button" disabled={busy} onClick={() => void save()}>Save</button>
       </>
     }>
@@ -318,11 +324,16 @@ function AiTab({ busy, run, repositoryPath }: Pick<Props, "busy" | "run" | "repo
           <p className="st-note">If Claude declines a request, the API retries it on a fallback model it chooses. Short tasks run at low effort.</p>
         </>
       )}
+      {testing && <p className="st-note" role="status">{provider === "claude" || provider === "off" ? "Waiting for an answer…" : "Loading the model and waiting for its answer. A large model can take a few minutes."}</p>}
       {test && <p className={`st-note ${test.ok ? "is-ok" : "is-warning"}`} role="status">{test.message}</p>}
       <div className="st-ai-prompts">
         <label>System prompt <small>added to every request: commit drafts, explanations, pull request descriptions</small>
-          <textarea rows={4} maxLength={8000} value={form.systemPrompt ?? ""} onChange={(event) => setForm({ systemPrompt: event.target.value })} placeholder={"e.g. Write in British English. Mention the affected module. Keep explanations short and technical."} />
+          <textarea rows={6} maxLength={8000} value={form.systemPrompt ?? ""} onChange={(event) => setForm({ systemPrompt: event.target.value })} placeholder={"e.g. Write in British English. Mention the affected module. Keep explanations short and technical."} />
         </label>
+        <div className="st-row-actions">
+          <button type="button" className="ux-button" disabled={form.systemPrompt === settings.defaultSystemPrompt} onClick={() => setForm({ systemPrompt: settings.defaultSystemPrompt })}>Use default prompt</button>
+          {(form.systemPrompt ?? "") !== "" && <button type="button" className="ux-button" onClick={() => setForm({ systemPrompt: "" })}>Clear prompt</button>}
+        </div>
         <label>Commit message template <small>AI-drafted commit messages follow this layout; placeholders in &lt;angle brackets&gt; are filled from the changes</small>
           <textarea rows={5} maxLength={8000} className="st-mono" value={form.commitTemplate ?? ""} onChange={(event) => setForm({ commitTemplate: event.target.value })} placeholder={"<type>(<scope>): <summary in imperative mood>\n\n<why the change was needed>\n\nRefs: <issue>"} />
         </label>
@@ -333,6 +344,7 @@ function AiTab({ busy, run, repositoryPath }: Pick<Props, "busy" | "run" | "repo
               {templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
             </select>
           )}
+          <button type="button" className="ux-button" disabled={form.commitTemplate === settings.defaultCommitTemplate} onClick={() => setForm({ commitTemplate: settings.defaultCommitTemplate })}>Use default template</button>
           {(form.commitTemplate ?? "") !== "" && <button type="button" className="ux-button" onClick={() => setForm({ commitTemplate: "" })}>Clear template</button>}
           <button type="button" className="ux-primary-button" disabled={busy} onClick={() => void save()}>Save</button>
         </div>

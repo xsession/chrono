@@ -61,6 +61,12 @@ jobs:
         run: npm run test:long-lists
       - name: AI assistant settings
         run: npm run test:ai
+      - name: AI save and test waits for the model
+        run: npm run test:ai-loading
+      - name: Spelling and grammar check
+        run: npm run test:proofread
+      - name: Git hook steps (formatting, tests, message checks)
+        run: npm run test:hook-steps
       - name: Self-hosted and network AI (local mocks)
         run: npm run test:local-llm
       - name: Terminal UI (real pseudo-terminal)

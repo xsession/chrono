@@ -534,6 +534,11 @@ API keys saved on this page (Claude, network server, the self-hosted server's
 network key) are stored owner-only in `CHRONO_CONFIG_DIR/ai.json` on the
 server and are never sent back to the browser or written to logs.
 
+*Save & test* waits until the model is loaded, however it is served, and shows
+the server's own reason when there is no answer. The system prompt and the
+commit message template start with sensible defaults; edit or clear them, or
+bring them back with *Use default prompt* and *Use default template*.
+
 ![AI assistant settings: self-hosted llama.cpp with an installed build, a downloaded model and the server running](docs/screenshots/ai-self-hosted.jpg)
 
 ## Codebase landscape map
@@ -629,6 +634,8 @@ These features come from the roadmap in `reports/Git client feature gap analysis
 - **Identity profiles:** reusable sets of name, email and signing key. A profile applies to one repository (through a local `include.path`) or to every repository under a folder (through a global `includeIf "gitdir:"`). Switching profiles never rewrites the repository's own config.
 - **Large-repo performance:** one click applies Scalar-style settings: a commit-graph with changed-path filters, the multi-pack index, the untracked cache, index v4 and background maintenance. A status panel shows the commit-graph, maintenance, fsmonitor, untracked cache and loose objects. Individual actions are also available, including `fsmonitor` where git supports it.
 - **Search operators:** the graph search box accepts `author:`, `committer:`, `message:`, `-message:`, `path:`, `contents:` (`-G`), `since:`, `until:`, `type:merge|nomerge`, `sha:` and `ref:`, with quoted values allowed. Searches cover all history, not only the loaded window.
+- **Spelling and grammar:** *Check text* under the commit message has the AI provider from the settings proofread it, in any language that model knows. Each correction is accepted or ignored on its own; code, paths, issue references and sign-off lines are never changed. The desktop app also underlines misspelled words as you type, in the languages you choose, with suggestions on right-click.
+- **Hook steps:** *Repository settings → Git hooks* adds steps before a commit, on its message or before a push: format the staged files, run the tests, refuse conflict markers or large files, or run a command of your own. Chrono suggests what the project already uses (Prettier, Biome, Ruff, Black, clang-format, rustfmt, gofmt, ESLint, npm scripts, pytest, cargo, Go, .NET, make). A hook that was there before still runs first, and comes back when the steps are removed.
 - **Git hooks:** Settings lists, shows and enables or disables hooks. If `pre-commit` or `commit-msg` rejects a commit, Chrono shows the hook's output and offers an explicit "Commit anyway (--no-verify)".
 - **Commit message helpers:**
   - Templates: insert one with `t:` in the summary field or from the template menu. git's `commit.template` is included automatically.

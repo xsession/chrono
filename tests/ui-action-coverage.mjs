@@ -85,6 +85,9 @@ for (const control of ["Git Sync…", "Git Commit ->", "Diff with previous versi
 for (const route of ["commit_signatures", "signing_config", "set_signing_config", "perf_status", "perf_apply", "search_advanced", "hooks_list", "hook_set_enabled", "commit_with_hooks", "autolinks_get", "autolinks_set", "commit_templates", "commit_templates_save", "fork_point", "predict_conflicts", "cleanup_candidates", "cleanup_branches", "archived_branches", "restore_archived", "stack_parents", "stack_set_parent", "stack_create", "stack_restack", "profiles_list", "profile_save", "profile_delete", "profile_apply", "profile_detach", "custom_commands", "custom_commands_save", "custom_command_run", "file_blob", "remote_host", "pr_template", "pr_create", "ci_checks", "ci_rerun", "agent_worktree_create", "agent_worktree_remove", "gitflow_config", "gitflow_init", "gitflow_start", "gitflow_finish", "ai_explain", "sparse_status", "sparse_action", "notes_get", "notes_set", "stream_read", "repo_treemap", "resolve_shell_paths", "file_diff_side", "apply_lines"]) {
   must("server/index.ts", `${route}:`, `server exposes ${route}`);
 }
+for (const control of ["api.hookSteps", "api.saveHookSteps", "Add your own command", "Ready to add"]) must("src/components/settings/HookSteps.tsx", control, `hook steps bind ${control}`);
+for (const control of ["api.proofread", "Check text", "Fix all", "Ignore"]) must("src/components/gk/ProofreadBar.tsx", control, `proofreading binds ${control}`);
+for (const panel of ["src/components/gk/GkWipPanel.tsx", "src/components/explorer/ExplorerDialogs.tsx"]) must(panel, "<ProofreadBar", `${panel} checks the commit message`);
 for (const tab of ["IdentityTab", "PerformanceTab", "HooksTab", "LinksTab", "TemplatesTab", "CommandsTab", "GitflowTab", "SparseTab", "ArchiveTab", "DisplayTab"]) {
   must("src/components/settings/RepoSettings.tsx", tab, `settings renders ${tab}`);
 }

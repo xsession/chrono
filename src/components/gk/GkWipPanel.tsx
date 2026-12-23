@@ -10,6 +10,7 @@ import { withLiveOutput } from "../../liveOutput";
 import { SubmoduleChangeDetails, submoduleSummary } from "../SubmoduleChangeDetails";
 import { isStaged, isUnstaged, nestedCommitPlan, rowStaged, rowUnstaged } from "../../submoduleStaging";
 import { aiSourceLabel } from "../../aiSource";
+import { ProofreadBar } from "./ProofreadBar";
 
 type Props = {
   repositoryPath: string;
@@ -354,7 +355,7 @@ export function GkWipPanel({ repositoryPath, branch, changes, busy, operationAct
           <button type="button" className="gk-link-button" disabled={drafting || busy || changes.length === 0} onClick={() => void draft()} title="Draft a message from the staged diff (local AI or offline rules)">{drafting ? "Drafting…" : "✨ Draft message"}</button>
         </div>
         <div className="gk-summary-row">
-          <input value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="Commit summary  (t: inserts a template)" aria-label="Commit summary" maxLength={200}
+          <input value={summary} onChange={(event) => setSummary(event.target.value)} placeholder="Commit summary  (t: inserts a template)" aria-label="Commit summary" maxLength={200} spellCheck
             onKeyDown={(event) => { if (templateTrigger !== null && event.key === "Enter" && templateMatches[0]) { event.preventDefault(); applyTemplate(templateMatches[0]); } }} />
           <span className={summary.length > 72 ? "is-over" : ""}>{72 - summary.length}</span>
         </div>
@@ -364,7 +365,14 @@ export function GkWipPanel({ repositoryPath, branch, changes, busy, operationAct
             {!templateMatches.length && <span className="gk-empty">No templates — add some in Settings → Commit templates.</span>}
           </div>
         )}
-        <textarea value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Description" aria-label="Commit description" rows={4} />
+        <textarea value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Description" aria-label="Commit description" rows={4} spellCheck />
+        {templateTrigger === null && (
+          <ProofreadBar text={description ? `${summary}\n\n${description}` : summary} disabled={busy} onText={(text) => {
+            const [first, ...rest] = text.split("\n");
+            setSummary(first);
+            setDescription(rest.slice(1).join("\n"));
+          }} />
+        )}
         <div className="gk-coauthors">
           {coAuthors.map((author) => <span key={author} className="gk-chip">{author.replace(/ <.*$/, "")}<button type="button" aria-label={`Remove co-author ${author}`} onClick={() => setCoAuthors(coAuthors.filter((value) => value !== author))}>✕</button></span>)}
           <button type="button" className="gk-link-button" onClick={() => setShowCoAuthors((value) => !value)}>{showCoAuthors ? "Done" : "+ Co-author"}</button>

@@ -404,7 +404,26 @@ async function healthy(port: number): Promise<boolean> {
   try { return (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
 }
 
-export async function startLlamaServer(settings: LlamaSettings, timeoutMs = 180_000): Promise<void> {
+// Starting and stopping happen one at a time. Saving the settings loads the
+// model in the background while "Save & test" asks for it at the same moment:
+// without a queue both started a server, and each broke the other's.
+let queue: Promise<unknown> = Promise.resolve();
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const turn = queue.then(work);
+  queue = turn.catch(() => undefined);
+  return turn;
+}
+
+/** Start llama-server (or keep the one that already fits) and wait until its
+ *  model is loaded. A server that gives up ends the wait at once, so the limit
+ *  only has to be longer than a large model takes on a slow disk. */
+export async function startLlamaServer(settings: LlamaSettings, timeoutMs = 900_000): Promise<void> {
+  // Only the launch takes a turn: newer settings may replace a server that is still loading.
+  const { ready } = await inTurn(() => launch(settings, timeoutMs));
+  return ready;
+}
+
+async function launch(settings: LlamaSettings, timeoutMs: number): Promise<{ ready: Promise<void> }> {
   const binary = await resolveBinary(settings);
   if (!binary || !existsSync(binary)) throw new AiUnavailableError("No llama.cpp build is installed: download one in Settings → AI assistant, or set the path to your own llama-server.");
   if (!settings.activeModel) throw new AiUnavailableError("No model is chosen: download or pick a .gguf model in Settings → AI assistant.");
@@ -413,8 +432,8 @@ export async function startLlamaServer(settings: LlamaSettings, timeoutMs = 180_
   const host = settings.lan ? "0.0.0.0" : "127.0.0.1";
   const signature = signatureOf(settings, binary, modelPath, host);
   if (running) {
-    if (running.signature === signature) return running.ready;
-    await stopLlamaServer();
+    if (running.signature === signature) return { ready: running.ready };
+    await stopNow();
   }
   // Earlier servers this backend started that are somehow still alive.
   for (const old of [...spawned]) {
@@ -469,10 +488,14 @@ export async function startLlamaServer(settings: LlamaSettings, timeoutMs = 180_
     throw new AiUnavailableError(`llama-server did not become ready within ${Math.round(timeoutMs / 1000)} s; see its log.`);
   })();
   state.ready.catch(() => undefined);
-  return state.ready;
+  return { ready: state.ready };
 }
 
-export async function stopLlamaServer(): Promise<void> {
+export function stopLlamaServer(): Promise<void> {
+  return inTurn(stopNow);
+}
+
+async function stopNow(): Promise<void> {
   const state = running;
   if (!state) return;
   running = null;
@@ -486,7 +509,7 @@ export async function stopLlamaServer(): Promise<void> {
 }
 
 /** Base URL of a ready llama-server, starting it first when allowed. */
-export async function ensureLlamaServer(settings: LlamaSettings): Promise<string> {
+export async function ensureLlamaServer(settings: LlamaSettings, startAnyway = false): Promise<string> {
   const host = settings.lan ? "0.0.0.0" : "127.0.0.1";
   const modelPath = path.join(settings.modelsDir, settings.activeModel);
   const binary = await resolveBinary(settings);
@@ -496,7 +519,7 @@ export async function ensureLlamaServer(settings: LlamaSettings): Promise<string
   }
   // A server started earlier with other settings is restarted with the new
   // ones; only when none runs does "start automatically" decide.
-  if (!running && !settings.autoStart) throw new AiUnavailableError("llama-server is not running: start it in Settings → AI assistant (or turn on starting it automatically).");
+  if (!running && !settings.autoStart && !startAnyway) throw new AiUnavailableError("llama-server is not running: start it in Settings → AI assistant (or turn on starting it automatically).");
   await startLlamaServer(settings);
   return `http://127.0.0.1:${settings.port}`;
 }

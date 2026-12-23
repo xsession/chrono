@@ -763,6 +763,11 @@ export type PerfStatus = {
 };
 export type PerfAction = "commit_graph" | "maintenance_register" | "maintenance_unregister" | "maintenance_run" | "fsmonitor_on" | "fsmonitor_off" | "untracked_cache" | "preset" | "gc";
 export type HookInfo = { name: string; path: string; exists: boolean; executable: boolean; size: number; preview: string };
+/** Steps Chrono runs in a Git hook (server/src/hookSteps.ts). */
+export type StepHook = "pre-commit" | "commit-msg" | "pre-push";
+export type HookStep = { name: string; command: string; files?: string[] | null; restage?: boolean; git?: boolean };
+export type HookSuggestion = HookStep & { id: string; hook: StepHook; kind: "format" | "test" | "check"; note: string };
+export type HookStepsState = { hooks: Array<{ hook: StepHook; steps: HookStep[]; enabled: boolean; own: boolean }>; suggestions: HookSuggestion[]; problem: string | null };
 /** Forks and upstreams (server/src/forks.ts). */
 export type ForkRemote = { name: string; url: string; web: string | null; owner: string | null; repository: string | null };
 export type ForkStatus = {
@@ -797,8 +802,10 @@ export type AiSettings = {
   systemPrompt: string;
   /** Layout AI commit messages must follow. */
   commitTemplate: string;
+  defaultSystemPrompt: string;
+  defaultCommitTemplate: string;
 };
-export type AiSettingsUpdate = Partial<Omit<AiSettings, "claudeModels" | "claudeKeySaved" | "claudeEnvCredentials" | "netKeySaved" | "lanKeySaved">> & { claudeKey?: string | null; netKey?: string | null; lanKey?: string | null };
+export type AiSettingsUpdate = Partial<Omit<AiSettings, "defaultSystemPrompt" | "defaultCommitTemplate" | "claudeModels" | "claudeKeySaved" | "claudeEnvCredentials" | "netKeySaved" | "lanKeySaved">> & { claudeKey?: string | null; netKey?: string | null; lanKey?: string | null };
 export type LlmDownloadJob = { id: string; kind: "engine" | "model"; label: string; received: number; total: number | null; speed: number | null; status: "running" | "unpacking" | "done" | "error" | "cancelled"; error?: string; startedAt: string };
 export type LlmEngineAsset = { name: string; variant: string; size: number; url: string; recommended: boolean; note: string };
 export type LlmServerState = { status: "stopped" | "starting" | "ready"; pid: number | null; port: number | null; model: string | null; binary: string | null; startedAt: string | null; lanUrl: string | null; lastExit: { at: string; code: number | null; message: string } | null };

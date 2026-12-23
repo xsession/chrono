@@ -27,6 +27,8 @@ import * as snapshots from "./src/snapshots.ts";
 import * as fixIt from "./src/fixIt.ts";
 import * as features from "./src/features.ts";
 import * as ai from "./src/ai.ts";
+import { proofread } from "./src/proofread.ts";
+import { hookSteps, saveHookSteps, type HookStep } from "./src/hookSteps.ts";
 import * as localLlm from "./src/localLlm.ts";
 import * as forks from "./src/forks.ts";
 import * as lineStaging from "./src/lineStaging.ts";
@@ -615,6 +617,8 @@ const routes: Record<string, Handler> = {
   perf_apply: (body) => features.perfApply(bodyPath(body), str(body.action, "action") as features.PerfAction),
   search_advanced: (body) => features.advancedSearch(bodyPath(body), str(body.query, "query"), num(body.limit ?? 500, "limit")),
   hooks_list: (body) => features.listHooks(bodyPath(body)),
+  hook_steps: (body) => hookSteps(bodyPath(body)),
+  hook_steps_save: (body) => saveHookSteps(bodyPath(body), str(body.hook, "hook"), (Array.isArray(body.steps) ? body.steps : []).filter((step): step is HookStep => typeof step === "object" && step !== null)),
   hook_set_enabled: (body) => features.setHookEnabled(bodyPath(body), str(body.name, "name"), bool(body.enabled, "enabled")),
   commit_with_hooks: (body) =>
     gk.journaled(bodyPath(body), body.amend === true ? "Amend commit" : "Commit", "soft", () =>
@@ -675,6 +679,7 @@ const routes: Record<string, Handler> = {
     return saved;
   },
   ai_test: () => ai.testAi(),
+  proofread: (body) => proofread(str(body.text, "text"), strArray(body.languages ?? [], "languages")),
   // Forks and upstreams, for the repository and every submodule (path: "" or a submodule path).
   fork_tree: (body) => forks.forkTree(bodyPath(body)),
   fork_detect_parent: (body) => forks.detectParent(bodyPath(body), typeof body.sub === "string" ? body.sub : ""),

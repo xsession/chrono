@@ -31,6 +31,16 @@ const ai = await import("../server/src/ai.ts");
 const { draftCommitMessage } = await import("../server/src/commitWriter.ts");
 try {
   eq(ai.withUserPrompt("Base.", ""), "Base.", "no user prompt: the built-in one alone");
+  // The defaults: there until the user writes something else, or clears them.
+  const fresh = await ai.getAiSettings();
+  eq([fresh.systemPrompt, fresh.commitTemplate], [ai.DEFAULT_SYSTEM_PROMPT, ai.DEFAULT_COMMIT_TEMPLATE], "a new installation starts with the default prompt and template");
+  const settingsFile = path.join(temp, "cfg", "ai.json");
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+  fs.writeFileSync(settingsFile, JSON.stringify({ provider: "off", systemPrompt: "", commitTemplate: "Mine: <x>" }));
+  const older = await ai.getAiSettings();
+  eq([older.systemPrompt, older.commitTemplate], [ai.DEFAULT_SYSTEM_PROMPT, "Mine: <x>"], "settings from before the defaults: empty fields get them, own text stays");
+  const cleared = await ai.saveAiSettings({ systemPrompt: "", commitTemplate: "" });
+  eq([cleared.systemPrompt, cleared.commitTemplate, cleared.defaultSystemPrompt], ["", "", ai.DEFAULT_SYSTEM_PROMPT], "cleared stays cleared, and the default can be brought back");
   const template = "<type>(<scope>): <summary>\n\n<why>\n\nRefs: <issue>";
   const saved = await ai.saveAiSettings({ provider: "network", netUrl: url, systemPrompt: "  Write in British English.\r\nMention the module.  ", commitTemplate: template });
   eq([saved.systemPrompt, saved.commitTemplate], ["Write in British English.\nMention the module.", template], "system prompt and template saved (trimmed, LF)");

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain } = require("electron");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const fs = require("node:fs");
@@ -110,6 +110,7 @@ async function launch() {
   await mainWindow.loadURL(`http://127.0.0.1:${backendPort}`);
   for (const uri of pendingDeepLinks.splice(0)) forwardDeepLink(uri);
   mainWindow.on("closed", () => { mainWindow = null; });
+  mainWindow.webContents.on("context-menu", (_event, params) => textMenu(mainWindow, params));
   // A crashed or killed renderer leaves a blank window: record why, then reload.
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     logStream?.write(`--- window renderer gone: ${details.reason} (exit ${details.exitCode}) ---\n`);
@@ -131,6 +132,34 @@ ipcMain.handle("chrono:pick-directory", async (event) => {
     return null;
   }
 });
+
+// Spell checking as you type, in the languages the user writes in. Without a
+// choice: the system's languages and English. macOS finds the language itself.
+ipcMain.handle("chrono:spell-languages", (event, wanted) => {
+  const { session } = event.sender;
+  const available = session.availableSpellCheckerLanguages;
+  if (process.platform === "darwin") return { available, active: [] };
+  const known = (list) => [...new Set(list.map((code) => (available.includes(code) ? code : available.find((other) => other === String(code).split("-")[0]))).filter(Boolean))];
+  const chosen = known(Array.isArray(wanted) ? wanted : []);
+  const active = chosen.length ? chosen : known([...app.getPreferredSystemLanguages(), "en-US"]);
+  if (active.join() !== session.getSpellCheckerLanguages().join()) session.setSpellCheckerLanguages(active);
+  return { available, active };
+});
+
+/** Right-click in a text field: spelling suggestions and the usual editing. */
+function textMenu(window, params) {
+  if (!params.isEditable || !window || window.isDestroyed()) return;
+  const { webContents } = window;
+  const items = [];
+  if (params.misspelledWord) {
+    for (const word of params.dictionarySuggestions.slice(0, 8)) items.push({ label: word, click: () => webContents.replaceMisspelling(word) });
+    if (!params.dictionarySuggestions.length) items.push({ label: "No suggestions", enabled: false });
+    items.push({ type: "separator" }, { label: `Add "${params.misspelledWord}" to the dictionary`, click: () => webContents.session.addWordToSpellCheckerDictionary(params.misspelledWord) }, { type: "separator" });
+  }
+  const { canCut, canCopy, canPaste, canSelectAll } = params.editFlags;
+  items.push({ role: "cut", enabled: canCut }, { role: "copy", enabled: canCopy }, { role: "paste", enabled: canPaste }, { type: "separator" }, { role: "selectAll", enabled: canSelectAll });
+  Menu.buildFromTemplate(items).popup({ window });
+}
 
 // After an update (server/src/updater.ts): start the new version. An
 // AppImage restarts from its file, which now holds the new version; a git
