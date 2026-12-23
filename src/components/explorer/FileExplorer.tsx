@@ -4,6 +4,7 @@ import { api } from "../../api";
 import type { BranchRecord, ExplorerEntry, ExplorerListing, OverlayStatus } from "../../types";
 import type { RepositoryView } from "../RepositorySidebar";
 import { Icon } from "../Icon";
+import { useBack, usePhone } from "../../phone";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { askChoice, askConfirm, askFields, askText } from "../DialogHost";
 import { ExplorerDialogView, type ExplorerDialog } from "./ExplorerDialogs";
@@ -68,11 +69,12 @@ function kindLabel(entry: ExplorerEntry): string {
   return dot > 0 ? `${entry.name.slice(dot + 1).toUpperCase()} file` : "File";
 }
 
-const ROW_HEIGHT = 24;
+const DESKTOP_ROW_HEIGHT = 24;
+const PHONE_ROW_HEIGHT = 50; // phone.css
 const VIRTUALIZE_AFTER = 200;
 const OVERSCAN = 20;
 /** header (26px) + optional ".." parent row; close enough for scroll math */
-const ROW_OFFSET = 26;
+const DESKTOP_ROW_OFFSET = 26;
 
 const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 
@@ -144,6 +146,9 @@ function FolderTree({ repositoryPath, refreshKey, current, onOpen, rootName }: {
 /** TortoiseGit-style Windows-Explorer view of the working copy: folder tree,
  *  detail list with icon overlays, multi-select and the full TortoiseGit
  *  shell context menu. */
+/** A request from outside opens its dialog once, not on every visit to the view. */
+let handledFocus: ExplorerFocus["nonce"] | null = null;
+
 export function FileExplorer({ repositoryPath, refreshKey, branches, currentBranch, busy, run, onNavigate, onOpenTerminal, focus }: Props) {
   const [dir, setDir] = useState("");
   const [listing, setListing] = useState<ExplorerListing | null>(null);
@@ -151,7 +156,12 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
   const [selection, setSelection] = useState<string[]>([]);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const phone = usePhone();
+  // The phone's list has taller rows, no column headers and no folder tree.
+  const rowHeight = phone ? PHONE_ROW_HEIGHT : DESKTOP_ROW_HEIGHT;
+  const rowOffset = phone ? 0 : DESKTOP_ROW_OFFSET;
   const [settings, setSettings] = useState<ExplorerSettings>(loadSettings);
+  const showTree = settings.showTree && !phone;
   const [treeWidth, resizeTree, resetTree] = useStoredWidth("chrono.explorer.treeWidth", 240, 150, 640);
   const [columns, resizeColumn, resetColumn] = useStoredColumns("chrono.explorer.columns", LIST_COLUMNS, 48);
   const [dialog, setDialog] = useState<ExplorerDialog | null>(null);
@@ -194,7 +204,8 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
   }, [repositoryPath, dir, refreshKey, localTick]);
 
   useEffect(() => {
-    if (!focus) return;
+    if (!focus || focus.nonce === handledFocus) return;
+    handledFocus = focus.nonce;
     const paths = focus.paths?.length ? focus.paths : [focus.path];
     const firstIsDir = focus.isDir?.[0] ?? false;
     const target = paths[0] === "." ? "" : paths[0];
@@ -257,9 +268,9 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
   const windowed = useMemo(() => {
     const total = entries.length;
     if (total <= VIRTUALIZE_AFTER) return { start: 0, end: total, topSpacer: 0, bottomSpacer: 0 };
-    const first = Math.max(0, Math.floor((viewport.top - ROW_OFFSET) / ROW_HEIGHT) - OVERSCAN);
-    const last = Math.min(total, Math.ceil((viewport.top + viewport.height) / ROW_HEIGHT) + OVERSCAN);
-    return { start: first, end: last, topSpacer: first * ROW_HEIGHT, bottomSpacer: (total - last) * ROW_HEIGHT };
+    const first = Math.max(0, Math.floor((viewport.top - rowOffset) / rowHeight) - OVERSCAN);
+    const last = Math.min(total, Math.ceil((viewport.top + viewport.height) / rowHeight) + OVERSCAN);
+    return { start: first, end: last, topSpacer: first * rowHeight, bottomSpacer: (total - last) * rowHeight };
   }, [entries.length, viewport]);
 
   const byPath = useMemo(() => new Map((listing?.entries ?? []).map((entry) => [entry.path, entry])), [listing]);
@@ -289,6 +300,7 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
     setAnchor(entry.path);
   };
 
+  useBack(phone && Boolean(dir) && !dialog, () => navigate(parentOf(dir)));
   const openEntry = (entry: ExplorerEntry) => {
     if (entry.type === "dir") { navigate(entry.path); return; }
     if (entry.type === "submodule") { pushToast("Submodule: use the context menu to update or open it.", "info"); return; }
@@ -495,9 +507,9 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
         setSelection([next]); setAnchor(next);
         const list = listRef.current;
         if (list) {
-          const top = ROW_OFFSET + paths.indexOf(next) * ROW_HEIGHT;
-          if (top < list.scrollTop + ROW_OFFSET) list.scrollTop = top - ROW_OFFSET;
-          else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) list.scrollTop = top + ROW_HEIGHT - list.clientHeight;
+          const top = rowOffset + paths.indexOf(next) * rowHeight;
+          if (top < list.scrollTop + rowOffset) list.scrollTop = top - rowOffset;
+          else if (top + rowHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + rowHeight - list.clientHeight;
         }
       }
     } else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
@@ -547,9 +559,9 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
         </button>
       </header>
 
-      <div className={`tg-explorer-body${settings.showTree ? "" : " no-tree"}`} style={settings.showTree ? { gridTemplateColumns: `${treeWidth}px 6px minmax(0, 1fr)` } : undefined}>
-        {settings.showTree && <FolderTree repositoryPath={repositoryPath} refreshKey={refreshKey + localTick} current={dir} onOpen={navigate} rootName={listing?.root.split(/[\\/]/).pop() ?? "repository"} />}
-        {settings.showTree && <SplitHandle label="Resize folder tree" onDelta={resizeTree} onReset={resetTree} />}
+      <div className={`tg-explorer-body${showTree ? "" : " no-tree"}`} style={showTree ? { gridTemplateColumns: `${treeWidth}px 6px minmax(0, 1fr)` } : undefined}>
+        {showTree && <FolderTree repositoryPath={repositoryPath} refreshKey={refreshKey + localTick} current={dir} onOpen={navigate} rootName={listing?.root.split(/[\\/]/).pop() ?? "repository"} />}
+        {showTree && <SplitHandle label="Resize folder tree" onDelta={resizeTree} onReset={resetTree} />}
         <div
           className="tg-list"
           style={{ ["--tg-cols" as string]: listColumns, ["--tg-min" as string]: `${listMinWidth}px` }}
@@ -567,7 +579,7 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
           {error && <div className="ux-empty-state compact"><Icon name="warning" />{error}</div>}
           {!listing && !error && <div className="gk-empty"><i className="ux-spinner" />Loading…</div>}
           {dir && listing && (
-            <div className="tg-row is-parent" role="row" onDoubleClick={() => navigate(parentOf(dir))}>
+            <div className="tg-row is-parent" role="row" onClick={() => { if (phone) navigate(parentOf(dir)); }} onDoubleClick={() => { if (!phone) navigate(parentOf(dir)); }}>
               <span className="tg-name"><span className="tg-icon is-dir"><Icon name="folder" /></span>..</span><span /><span /><span>Parent folder</span><span />
             </div>
           )}
@@ -581,8 +593,8 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
                 className={`tg-row${isSelected ? " is-selected" : ""} st-${entry.status}${entry.missing ? " is-missing" : ""}${diffLater === entry.path ? " is-diff-later" : ""}`}
                 role="row"
                 aria-selected={isSelected}
-                onClick={(event) => clickEntry(event, entry)}
-                onDoubleClick={() => openEntry(entry)}
+                onClick={(event) => { if (phone) openEntry(entry); else clickEntry(event, entry); }}
+                onDoubleClick={() => { if (!phone) openEntry(entry); }}
                 onContextMenu={(event) => {
                   const targets = isSelected ? selectedEntries : [entry];
                   if (!isSelected) { setSelection([entry.path]); setAnchor(entry.path); }
@@ -595,6 +607,7 @@ export function FileExplorer({ repositoryPath, refreshKey, branches, currentBran
                 <span>{entry.modifiedAt ? new Date(entry.modifiedAt).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" }) : ""}</span>
                 <span>{kindLabel(entry)}</span>
                 <span className="tg-size">{formatSize(entry.size)}</span>
+                {phone && <button type="button" className="tg-row-more" aria-label={`Actions for ${entry.name}`} onClick={(event) => { event.stopPropagation(); setSelection([entry.path]); menu.open(event, buildMenu([entry], false), entry.name); }}><Icon name="more" /></button>}
               </div>
             );
           })}

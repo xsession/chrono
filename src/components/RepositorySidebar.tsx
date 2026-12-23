@@ -56,6 +56,31 @@ type NavItem = {
   group?: boolean;
 };
 
+/** All views, for the sidebar and for the phone's sheet. */
+export function navigationItems(changeCount: number, conflictCount: number): NavItem[] {
+  // Grouped by how often they are needed: everyday views first, then
+  // reference lists, then power tools. The rail shows dividers between groups.
+  return [
+    ...(conflictCount > 0 ? [{ id: "conflicts" as RepositoryView, label: "Conflict Center", icon: "warning" as IconName, badge: conflictCount, critical: true }] : []),
+    { id: "history", label: "Graph", icon: "history" },
+    { id: "changes", label: "Changes", icon: "changes", badge: changeCount },
+    { id: "explorer", label: "Explorer", icon: "folder" },
+    { id: "submodules", label: "Submodules", icon: "submodule" },
+    { id: "lfs", label: "Git LFS", icon: "layers" },
+    { id: "forks", label: "Forks & upstreams", icon: "cloud" },
+    { id: "ci", label: "CI / Actions", icon: "activity" },
+    { id: "landscape", label: "Landscape map", icon: "map" },
+    { id: "branches", label: "Branches", icon: "branch", group: true },
+    { id: "refs", label: "References", icon: "list" },
+    { id: "worktrees", label: "Worktrees", icon: "worktree" },
+    { id: "stashes", label: "Stashes", icon: "stash" },
+    { id: "rebase", label: "Interactive rebase", icon: "layers", group: true },
+    { id: "insights", label: "Git Intelligence", icon: "compare" },
+    { id: "repo", label: "Repo browser", icon: "repository" },
+    { id: "recovery", label: "Recovery & tools", icon: "activity" },
+  ];
+}
+
 export function RepositorySidebar({
   workspaces,
   activePath,
@@ -126,27 +151,7 @@ export function RepositorySidebar({
     ], name);
   };
 
-  // Grouped by how often they are needed: everyday views first, then
-  // reference lists, then power tools. The rail shows dividers between groups.
-  const navigation: NavItem[] = [
-    ...(conflictCount > 0 ? [{ id: "conflicts" as RepositoryView, label: "Conflict Center", icon: "warning" as IconName, badge: conflictCount, critical: true }] : []),
-    { id: "history", label: "Graph", icon: "history" },
-    { id: "changes", label: "Changes", icon: "changes", badge: changeCount },
-    { id: "explorer", label: "Explorer", icon: "folder" },
-    { id: "submodules", label: "Submodules", icon: "submodule" },
-    { id: "lfs", label: "Git LFS", icon: "layers" },
-    { id: "forks", label: "Forks & upstreams", icon: "cloud" },
-    { id: "ci", label: "CI / Actions", icon: "activity" },
-    { id: "landscape", label: "Landscape map", icon: "map" },
-    { id: "branches", label: "Branches", icon: "branch", group: true },
-    { id: "refs", label: "References", icon: "list" },
-    { id: "worktrees", label: "Worktrees", icon: "worktree" },
-    { id: "stashes", label: "Stashes", icon: "stash" },
-    { id: "rebase", label: "Interactive rebase", icon: "layers", group: true },
-    { id: "insights", label: "Git Intelligence", icon: "compare" },
-    { id: "repo", label: "Repo browser", icon: "repository" },
-    { id: "recovery", label: "Recovery & tools", icon: "activity" },
-  ];
+  const navigation = navigationItems(changeCount, conflictCount);
 
   return (
     <aside className={`ux-sidebar${collapsed ? " is-collapsed" : ""}`} aria-label="Repository navigation">

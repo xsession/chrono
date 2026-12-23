@@ -21,7 +21,8 @@ import { reachableCommitIds, referenceKey, visibleRefCommitIds } from "../refVis
 
 // Typed search operators (Sublime Merge / GitLens style): author: path: …
 const SEARCH_OPERATOR_RE = /(^|\s)-?(author|by|committer|message|msg|path|file|contents?|code|since|after|until|before|type|is|sha|commit|ref|branch|in):/i;
-import { HISTORY_ROW_HEIGHT, visibleHistoryRows } from "../historyWindow";
+import { visibleHistoryRows } from "../historyWindow";
+import { useBack, usePhone } from "../phone";
 import { COLUMN_DROP_ORDER, COLUMN_LABELS, formatDate, formatDateLong, hiddenHistoryColumns, relativeDate, type OptionalColumn } from "../historyColumns";
 
 /** GitKraken "// WIP" node shown above the newest commit. */
@@ -164,11 +165,11 @@ function elbowIn(fx: number, tx: number, y: number): string {
 
 /** A line leaving the node at `fx` toward a parent's lane at `tx`: along the
  *  centre line, then a rounded turn down that lane to the row's bottom. */
-function elbowOut(fx: number, tx: number, y: number): string {
-  if (fx === tx) return `M ${fx} ${y} L ${tx} ${ROW_H}`;
+function elbowOut(fx: number, tx: number, y: number, rowH: number): string {
+  if (fx === tx) return `M ${fx} ${y} L ${tx} ${rowH}`;
   const s = Math.sign(tx - fx);
-  const r = Math.min(ELBOW_R, Math.abs(tx - fx), ROW_H - y);
-  return `M ${fx} ${y} L ${tx - s * r} ${y} Q ${tx} ${y} ${tx} ${y + r} L ${tx} ${ROW_H}`;
+  const r = Math.min(ELBOW_R, Math.abs(tx - fx), rowH - y);
+  return `M ${fx} ${y} L ${tx - s * r} ${y} Q ${tx} ${y} ${tx} ${y + r} L ${tx} ${rowH}`;
 }
 
 /** SVG of one commit row: arriving lines (top), pass-through lines, lines
@@ -177,7 +178,7 @@ function elbowOut(fx: number, tx: number, y: number): string {
  *  When `highlight` is a set, every piece of geometry not feeding from / to
  *  a highlighted commit is dimmed (SourceGit highlight modes). */
 function RowGraph({
-  item, isHead, highlight, hasRefs, svgWidth,
+  item, isHead, highlight, hasRefs, svgWidth, rowH,
 }: {
   item: GraphRowData;
   isHead: boolean;
@@ -185,24 +186,25 @@ function RowGraph({
   highlight: Set<string> | null;
   hasRefs: boolean;
   svgWidth: number;
+  rowH: number;
 }) {
-  const y = ROW_H / 2;
+  const y = rowH / 2;
   const x = laneX(item.lane);
   const dimOf = (ids: string[] | undefined): boolean =>
     highlight !== null && !(ids ?? []).some((id) => highlight.has(id));
   const nodeDim = highlight !== null && !highlight.has(item.commit.id);
   const { authorName, authorEmail } = item.commit;
   return (
-    <svg className="ux-graph-svg" width={svgWidth} height={ROW_H} viewBox={`0 0 ${svgWidth} ${ROW_H}`} aria-hidden="true">
+    <svg className="ux-graph-svg" width={svgWidth} height={rowH} viewBox={`0 0 ${svgWidth} ${rowH}`} aria-hidden="true">
       {hasRefs && <line className={`ux-graph-line ux-graph-ref-link${nodeDim ? " is-dim" : ""}`} style={{ stroke: item.color }} x1={0} y1={y} x2={x} y2={y} />}
       {item.through.map((seg, index) => (
-        <line key={`t${index}`} className={`ux-graph-line${dimOf(seg.childIds) ? " is-dim" : ""}`} style={{ stroke: seg.color }} x1={laneX(seg.lane)} y1={0} x2={laneX(seg.lane)} y2={ROW_H} />
+        <line key={`t${index}`} className={`ux-graph-line${dimOf(seg.childIds) ? " is-dim" : ""}`} style={{ stroke: seg.color }} x1={laneX(seg.lane)} y1={0} x2={laneX(seg.lane)} y2={rowH} />
       ))}
       {item.top.map((seg, index) => (
         <path key={`top${index}`} className={`ux-graph-line${dimOf(seg.sourceIds) ? " is-dim" : ""}`} style={{ stroke: seg.color }} d={elbowIn(laneX(seg.from), laneX(seg.to), y)} />
       ))}
       {item.bottom.map((seg, index) => (
-        <path key={`b${index}`} className={`ux-graph-line${dimOf(seg.targetId ? [seg.targetId] : undefined) ? " is-dim" : ""}`} style={{ stroke: seg.color }} d={elbowOut(laneX(seg.from), laneX(seg.to), y)} />
+        <path key={`b${index}`} className={`ux-graph-line${dimOf(seg.targetId ? [seg.targetId] : undefined) ? " is-dim" : ""}`} style={{ stroke: seg.color }} d={elbowOut(laneX(seg.from), laneX(seg.to), y, rowH)} />
       ))}
       {item.isMerge
         // Merges stay small dots, so the people's commits stand out.
@@ -217,7 +219,12 @@ function RowGraph({
   );
 }
 
+/** Two lines and a thumb's height. */
+const PHONE_ROW_H = 56;
+
 export function CommitGraph({ repositoryPath, commits, branches, headSha, selected, onSelect, onCopyCommit, onCommitAction, onCreateBranchAt, onCreateTagAt, onResetTo, actionBusy = false, onOpenWorktree, historyHasNewer = false, historyHasMore = false, historyLoading = false, historyLoadingDirection = null, onLoadNewer, onLoadMore, wipNode = null, inspector, scrollTo = null, extraActions = [], overlay, onRestoreFile, onCheckoutRef }: Props) {
+  const phone = usePhone();
+  const rowH = phone ? PHONE_ROW_H : ROW_H;
   const autolinkRules = useAutolinks(repositoryPath);
   const fileMenu = useContextMenu();
   const [signatures, setSignatures] = useState<Map<string, SignatureInfo>>(new Map());
@@ -448,7 +455,8 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
   // (GitKraken) so a many-branch graph cannot push the commit text away.
   // Resetting (double-click the grip) goes back to fitting the graph.
   const graphColWidth = graphColWidthOverride > 0 ? graphColWidthOverride : graphWidthPx;
-  const graphClipped = graphColWidth < graphWidthPx;
+  const phoneGraphWidth = Math.min(graphWidthPx, 64);
+  const graphClipped = (phone ? phoneGraphWidth : graphColWidth) < graphWidthPx;
 
   const applyGraphWidth = (width: number) => {
     const clamped = width <= 0 ? 0 : Math.min(600, Math.max(GRAPH_MIN_WIDTH, Math.round(width)));
@@ -500,21 +508,23 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
   const historyRowViewport = useMemo(() => {
     // The grid header is 26px tall and the optional top loader is 58px tall;
     // both sit before the virtualized rows in the same scroll container.
-    const headerHeight = 26;
+    const headerHeight = phone ? 0 : 26;
     const topLoaderHeight = historyHasNewer && !filteredCommits ? 58 : 0;
     return visibleHistoryRows(
       display.length,
       Math.max(0, historyViewport.scrollTop - headerHeight - topLoaderHeight),
       historyViewport.height,
+      undefined,
+      rowH,
     );
-  }, [display.length, filteredCommits, historyHasNewer, historyViewport]);
+  }, [display.length, filteredCommits, historyHasNewer, historyViewport, phone, rowH]);
 
   useEffect(() => {
     if (!scrollTo) return;
     const element = historyGridRef.current;
     const index = display.findIndex((entry) => entry.kind === "commit" && entry.item.commit.id === scrollTo.id);
     if (!element || index < 0) return;
-    const target = Math.max(0, index * HISTORY_ROW_HEIGHT - element.clientHeight / 2 + HISTORY_ROW_HEIGHT);
+    const target = Math.max(0, index * rowH - element.clientHeight / 2 + rowH);
     element.scrollTo({ top: target, behavior: "smooth" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollTo?.nonce]);
@@ -595,6 +605,7 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
     return () => { cancelled = true; };
   }, [repositoryPath]);
 
+  useBack(phone && Boolean(diffFile), () => setDiffFile(null));
   const compareSides = (() => {
     if (!compareWith || !selected) return null;
     const a = commits.findIndex((commit) => commit.id === selected.id);
@@ -607,10 +618,11 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
   // the list is narrow, SHA, Changes, Author and Date give way (in that
   // order) so the commit message stays readable instead of the row scrolling.
   const { hidden, squeezed } = hiddenHistoryColumns(columns, columns.refs + graphColWidth, gridWidth, showChanges);
-  const shown = (column: OptionalColumn) => !hidden.has(column);
+  const shown = (column: OptionalColumn) => (phone ? column === "author" || column === "date" : !hidden.has(column));
   const gridTemplate = `${columns.refs}px ${graphColWidth}px minmax(${COMMIT_MIN}px, 1fr)${shown("author") ? ` ${columns.author}px` : ""}${shown("date") ? ` ${columns.date}px` : ""}${shown("changes") ? ` ${columns.changes}px` : ""}${shown("sha") ? ` ${columns.sha}px` : ""}`;
   const gridMinWidth = columns.refs + graphColWidth + COMMIT_MIN + COLUMN_DROP_ORDER.reduce((sum, column) => sum + (shown(column) ? columns[column] : 0), 0);
-  const rowStyle = { gridTemplateColumns: gridTemplate, minWidth: gridMinWidth };
+  // On a phone a row has two lines (phone.css): graph | refs, author, date under the subject.
+  const rowStyle = phone ? { gridTemplateColumns: `${phoneGraphWidth}px auto minmax(0, 1fr) auto` } : { gridTemplateColumns: gridTemplate, minWidth: gridMinWidth };
   const contextMenuStyle = contextMenu ? {
     left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 244)),
     top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 330)),
@@ -790,12 +802,12 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
                 return (
                   <div key={`elided-${displayIndex}`} className="ux-commit-row ux-elided-row" style={rowStyle} aria-hidden="true">
                     <span className="ux-ref-cell" />
-                    <span className={`ux-graph-cell${graphClipped ? " is-clipped" : ""}`} style={{ width: graphColWidth }}>
-                      <svg className="ux-graph-svg" width={graphWidthPx} height={ROW_H} viewBox={`0 0 ${graphWidthPx} ${ROW_H}`}>
+                    <span className={`ux-graph-cell${graphClipped ? " is-clipped" : ""}`} style={{ width: phone ? phoneGraphWidth : graphColWidth }}>
+                      <svg className="ux-graph-svg" width={graphWidthPx} height={rowH} viewBox={`0 0 ${graphWidthPx} ${rowH}`}>
                         {entry.throughLanes.map((lane) => (
-                          <line key={lane} className="ux-graph-line ux-graph-line--dashed" x1={laneX(lane)} y1={0} x2={laneX(lane)} y2={ROW_H} style={{ stroke: "var(--ux-text-3)" }} />
+                          <line key={lane} className="ux-graph-line ux-graph-line--dashed" x1={laneX(lane)} y1={0} x2={laneX(lane)} y2={rowH} style={{ stroke: "var(--ux-text-3)" }} />
                         ))}
-                        {entry.throughLanes.length === 0 && <line className="ux-graph-line ux-graph-line--dashed" x1={0} y1={ROW_H / 2} x2={graphWidthPx} y2={ROW_H / 2} style={{ stroke: "var(--ux-text-3)" }} />}
+                        {entry.throughLanes.length === 0 && <line className="ux-graph-line ux-graph-line--dashed" x1={0} y1={rowH / 2} x2={graphWidthPx} y2={rowH / 2} style={{ stroke: "var(--ux-text-3)" }} />}
                       </svg>
                     </span>
                     <span className="ux-elided-label">{entry.count} more commit{entry.count === 1 ? "" : "s"} hidden by filter</span>
@@ -834,7 +846,7 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
                   }}
                   onContextMenu={(event) => {
                     event.preventDefault();
-                    onSelect(commit);
+                    if (!phone) onSelect(commit); // there it would open the commit's page
                     setContextMenu({ commit, x: event.clientX, y: event.clientY });
                   }}
                   onKeyDown={(event) => {
@@ -846,8 +858,8 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
                   }}
                 >
                   <RefTagCell tags={refTags} color={item.color} onCheckout={onCheckoutRef && !actionBusy ? (tag) => void onCheckoutRef(tag) : undefined} />
-                  <span className={`ux-graph-cell${graphClipped ? " is-clipped" : ""}`} style={{ width: graphColWidth }} aria-label={item.isMerge ? `${commit.parents.length} parents` : "Commit"}>
-                    <RowGraph item={item} isHead={isHead} highlight={highlight} hasRefs={refTags.length > 0} svgWidth={graphWidthPx} />
+                  <span className={`ux-graph-cell${graphClipped ? " is-clipped" : ""}`} style={{ width: phone ? phoneGraphWidth : graphColWidth }} aria-label={item.isMerge ? `${commit.parents.length} parents` : "Commit"}>
+                    <RowGraph item={item} isHead={isHead} highlight={highlight} hasRefs={refTags.length > 0} svgWidth={graphWidthPx} rowH={rowH} />
                     <span
                       className="ux-graph-resize"
                       title="Drag to resize the graph column (or use ←/→)"

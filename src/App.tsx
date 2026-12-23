@@ -3,7 +3,7 @@ import { abandonRepositoryReads, api, getApiConnection, isAbandoned, onRepositor
 import { Capacitor } from "@capacitor/core";
 import type { SubmodulePushIssue, BranchRecord, CommitRecord, FileChange, ForkStatus, RepositoryOperationAction, RepositoryOperationState, RepositorySummary, Workspace } from "./types";
 import { HISTORY_PAGE_SIZE, addHistoryPage, summarizeHistoryWindow, type HistorySegment } from "./historyWindow";
-import { RepositorySidebar, type RepositoryView } from "./components/RepositorySidebar";
+import { RepositorySidebar, navigationItems, type RepositoryView } from "./components/RepositorySidebar";
 import { CommitGraph } from "./components/CommitGraph";
 import { StatusPanel } from "./components/StatusPanel";
 import { BranchPanel } from "./components/BranchPanel";
@@ -58,6 +58,8 @@ import { LandscapeView } from "./components/gk/LandscapeView";
 import { RepositoryOpening } from "./components/RepositoryOpening";
 import { ForksView } from "./components/ForksView";
 import { plural } from "./plural";
+import { useBack, usePhone, useTwoPane } from "./phone";
+import { PhoneNav, type PhoneAction, type PhoneTab } from "./components/PhoneNav";
 
 type RepositorySnapshot = {
   summary: RepositorySummary;
@@ -132,6 +134,13 @@ export default function App() {
   const [wipDiffSide, setWipDiffSide] = useState<"unstaged" | "staged">("unstaged");
   // Set when the open WIP diff is a file inside a submodule (its checkout).
   const [wipDiffRepo, setWipDiffRepo] = useState<string | null>(null);
+  // On a phone the history view is several pages: the list, a commit, the
+  // changes to commit, and the branches (src/phone.css).
+  const phone = usePhone();
+  // Unfolded, the list stays on the left; the commit or the changes are beside it.
+  const twoPane = useTwoPane();
+  const [phonePage, setPhonePage] = useState<"list" | "details" | "commit" | "branches">("list");
+  const [phoneSheet, setPhoneSheet] = useState(false);
   const [scrollTo, setScrollTo] = useState<{ id: string; nonce: number } | null>(null);
   const [explorerFocus, setExplorerFocus] = useState<ExplorerFocus | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>(undefined);
@@ -153,7 +162,12 @@ export default function App() {
   // v6 GitKraken-style additions: multi-repo tabs, terminal panel, modals, zoom.
   const [repoTabs, setRepoTabs] = useState<string[]>([]);
   const lastClosedTabRef = useRef<string | null>(null);
-  const [terminalOpen, setTerminalOpen] = useState(false);
+  // Closing the panel ends its shells; on a phone, going to another page only
+  // hides it, so that a running command survives.
+  const [terminal, setTerminal] = useState<"closed" | "open" | "hidden">("closed");
+  const terminalOpen = terminal === "open";
+  const setTerminalOpen = useCallback((next: boolean | ((open: boolean) => boolean)) => setTerminal((current) => ((typeof next === "function" ? next(current === "open") : next) ? "open" : "closed")), []);
+  const hideTerminal = useCallback(() => setTerminal((current) => (current === "open" ? "hidden" : current)), []);
   const [gitLogOpen, setGitLogOpen] = useState(false);
   const [keybindingsOpen, setKeybindingsOpen] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
@@ -682,11 +696,14 @@ export default function App() {
     await runRepositoryAction("Stash", () => api.workflow(path, { operation: "stash_push", args: note.trim() ? [note.trim()] : [] }));
   }, [path, runRepositoryAction]);
 
+  const openCommitPage = useCallback(() => { setView("history"); setWipSelected(true); setPhonePage("commit"); }, []);
+
   const quickPop = useCallback(() => runRepositoryAction("Pop stash", () => api.workflow(path, { operation: "stash_pop", args: [] })), [path, runRepositoryAction]);
 
   const selectRevision = useCallback(async (sha: string) => {
     const commit = commits.find((candidate) => candidate.id === sha);
     setView("history");
+    setPhonePage("list");
     setWipSelected(false);
     setWipDiff(null);
     if (commit) {
@@ -970,7 +987,7 @@ export default function App() {
     { id: "new-branch", title: "Create branch", category: "Branch", disabled: !path, run: () => void quickBranch() },
     { id: "stash", title: "Stash all changes", category: "Stash", disabled: !path || dirtyCount === 0, run: () => void quickStash() },
     { id: "pop", title: "Pop latest stash", category: "Stash", disabled: !path, run: () => void quickPop() },
-    { id: "wip", title: "Review & commit changes (WIP)", category: "Commit", disabled: !path || dirtyCount === 0, run: () => { setView("history"); setWipSelected(true); } },
+    { id: "wip", title: "Review & commit changes (WIP)", category: "Commit", disabled: !path || dirtyCount === 0, run: openCommitPage },
     { id: "explorer", title: "Open working copy explorer (TortoiseGit)", category: "View", shortcut: "Ctrl+4", keywords: ["tortoise", "files", "overlay", "shell"], disabled: !path, run: () => setView("explorer") },
     { id: "terminal", title: "Toggle terminal", category: "View", shortcut: "Ctrl+T", run: () => setTerminalOpen((value) => !value) },
     { id: "left-panel", title: "Toggle reference panel", category: "View", shortcut: "Ctrl+J", run: () => setLeftPanelOpen((value) => !value) },
@@ -1017,9 +1034,26 @@ export default function App() {
 
   const currentBranch = summary?.branch || "Detached HEAD";
 
+  const phoneTab: PhoneTab = view === "history" ? (phonePage === "commit" ? "commit" : phonePage === "branches" ? "branches" : "history") : view === "explorer" ? "files" : view === "changes" ? "commit" : "more";
+  const phoneAway = phone && Boolean(path) && (view !== "history" || phonePage === "branches" || (!twoPane && phonePage !== "list"));
+  const phoneHome = () => { setView("history"); setPhonePage("list"); setWipDiff(null); };
+  useBack(phoneAway, phoneHome);
+  useBack(phone && wipSelected && Boolean(wipDiff), () => setWipDiff(null));
+  useBack(phone && terminalOpen, hideTerminal);
+  useBack(phone && connectionOpen, () => setConnectionOpen(false));
+  const phoneTitle = view === "history" ? { list: "", details: "Commit", commit: "Commit changes", branches: "Branches" }[phonePage]
+    : view === "settings" ? "Settings" : view === "explorer" ? "Files" : navigationItems(0, 1).find((item) => item.id === view)?.label ?? "";
+  const phoneActions: PhoneAction[] = [
+    { id: "open", label: "Open", icon: "folderOpen", run: () => void openRepository() },
+    { id: "clone", label: "Clone", icon: "download", run: cloneRepository },
+    { id: "terminal", label: "Terminal", icon: "terminal", disabled: !path, run: () => setTerminalOpen(true) },
+    { id: "commands", label: "All commands", icon: "command", run: () => setPalette(true) },
+    { id: "settings", label: "Settings", icon: "settings", disabled: !path, run: () => { hideTerminal(); setView("settings"); } },
+    { id: "server", label: "Chrono server", icon: "cloud", run: () => setConnectionOpen(true) },
+  ];
+
   return (
     <div className={`ux-app${sidebarCollapsed ? " sidebar-collapsed" : ""}${nativeMobile ? " native-mobile" : " no-topbar"}`}>
-      {nativeMobile && <button className="mobile-connection-button" onClick={() => setConnectionOpen(true)}>Backend</button>}
       {connectionOpen && <div className="connection-backdrop"><form className="connection-dialog" onSubmit={(event) => {
         event.preventDefault(); const data=new FormData(event.currentTarget);
         saveApiConnection({url:String(data.get("url")??""),token:String(data.get("token")??"")}); window.location.reload();
@@ -1042,6 +1076,7 @@ export default function App() {
         <div className="ux-global-actions" role="toolbar" aria-label="Global actions">
           <button className="ux-button" onClick={openRepository}>Open</button>
           <button className="ux-button" onClick={cloneRepository}>Clone</button>
+          <button className="ux-button" onClick={() => setConnectionOpen(true)}>Server</button>
           <button className="ux-command-button" onClick={() => setPalette(true)} title="Command palette (Ctrl+Shift+P)">
             <Icon name="command" /><span>Commands</span><kbd>Ctrl⇧P</kbd>
           </button>
@@ -1066,7 +1101,13 @@ export default function App() {
         onClear={clearListedRepositories}
       />
 
-      <main className={`ux-main${operationActive ? " has-operation" : ""}`}>
+      <main className={`ux-main${operationActive ? " has-operation" : ""}${phoneAway ? " phone-page" : ""}`}>
+        {phoneAway && (
+          <header className="phone-bar">
+            <button type="button" aria-label="Back" onClick={phoneHome}><Icon name="chevronLeft" /></button>
+            <strong>{phoneTitle}</strong>
+          </header>
+        )}
         <GkToolbar
           path={path}
           remoteCount={remoteCount}
@@ -1108,7 +1149,7 @@ export default function App() {
         {path && (dirtyCount > 0 || conflictCount > 0) && view !== "history" && view !== "changes" && (
           <div className="gk-dirty-banner">
             <span>{summary?.dirty && <><b>{dirtyCount}</b> uncommitted change{dirtyCount === 1 ? "" : "s"}</>}{conflictCount > 0 && <> · <b>{conflictCount}</b> conflicts</>}</span>
-            <button type="button" className="gk-link-button" onClick={() => { setView("history"); setWipSelected(true); }}>Review &amp; commit</button>
+            <button type="button" className="gk-link-button" onClick={openCommitPage}>Review &amp; commit</button>
             {conflictCount > 0 && <button type="button" className="gk-link-button" onClick={() => setView("conflicts")}>Resolve conflicts</button>}
           </div>
         )}
@@ -1189,8 +1230,8 @@ export default function App() {
             <ConflictCenter repositoryPath={path} operation={operation.operation} onRepositoryChanged={() => refresh()} />
           )}
           {path && view === "history" && (
-            <div className={`gk-workspace${leftPanelOpen ? "" : " no-left"}`} style={leftPanelOpen ? { gridTemplateColumns: `${leftPanelWidth}px 6px minmax(0, 1fr)` } : undefined}>
-              {leftPanelOpen && (
+            <div className={`gk-workspace${leftPanelOpen ? "" : " no-left"} phone-${phonePage === "commit" ? "details" : phonePage}`} style={leftPanelOpen && !phone ? { gridTemplateColumns: `${leftPanelWidth}px 6px minmax(0, 1fr)` } : undefined}>
+              {(phone ? phonePage === "branches" : leftPanelOpen) && (
                 <GkLeftPanel
                   repositoryPath={path}
                   forks={forkTreeState}
@@ -1207,15 +1248,15 @@ export default function App() {
                   onOpenSubmoduleMap={() => setView("submodules")}
                 />
               )}
-              {leftPanelOpen && <SplitHandle label="Resize branches panel" onDelta={resizeLeftPanel} onReset={resetLeftPanel} />}
+              {leftPanelOpen && !phone && <SplitHandle label="Resize branches panel" onDelta={resizeLeftPanel} onReset={resetLeftPanel} />}
               <CommitGraph
                 repositoryPath={path} commits={commits} branches={branches} headSha={summary?.head ?? undefined}
                 selected={wipSelected ? null : selectedCommit}
-                onSelect={(commit) => { setWipSelected(false); setWipDiff(null); setSelectedCommit(commit); }}
+                onSelect={(commit) => { setWipSelected(false); setWipDiff(null); setSelectedCommit(commit); setPhonePage("details"); }}
                 onCopyCommit={copyCommitSha} onCommitAction={runCommitAction} onCreateBranchAt={createBranchAt} onCreateTagAt={createTagAt} onResetTo={resetToCommit}
                 actionBusy={busy || operationActive} onOpenWorktree={refresh}
                 historyHasNewer={historyHasNewer} historyHasMore={historyHasMore} historyLoading={historyLoading} historyLoadingDirection={historyLoadingDirection} onLoadNewer={loadNewerHistory} onLoadMore={loadOlderHistory}
-                wipNode={{ count: dirtyCount, conflicts: conflictCount, branch: summary?.branch ?? null, selected: wipSelected, onSelect: () => setWipSelected(true) }}
+                wipNode={{ count: dirtyCount, conflicts: conflictCount, branch: summary?.branch ?? null, selected: wipSelected, onSelect: () => { setWipSelected(true); setPhonePage("commit"); } }}
                 scrollTo={scrollTo}
                 extraActions={graphExtraActions}
                 onCheckoutRef={(ref) => {
@@ -1251,7 +1292,7 @@ export default function App() {
                     onShowInExplorer={(file) => { setExplorerFocus({ path: file, nonce: Date.now() }); setView("explorer"); }}
                     onFileHistory={() => setView("insights")}
                   />
-                ) : undefined}
+                ) : phone && phonePage === "commit" ? <div className="ux-empty-state">Nothing to commit: the working tree is clean.</div> : undefined}
               />
             </div>
           )}
@@ -1299,7 +1340,7 @@ export default function App() {
             <RebasePlanner repositoryPath={path} branches={branches} operationActive={operationActive} onStarted={() => refresh(path)} />
           )}
           {path && view === "insights" && (
-            <GitIntelligencePanel repositoryPath={path} branches={branches} onOpenCommit={(commit) => { setSelectedCommit(commit); setView("history"); }} />
+            <GitIntelligencePanel repositoryPath={path} branches={branches} onOpenCommit={(commit) => { setSelectedCommit(commit); setView("history"); setPhonePage("details"); }} />
           )}
           {path && view === "repo" && (
             <RepoBrowser
@@ -1361,6 +1402,28 @@ export default function App() {
         </section>
       </main>
 
+      {phone && (
+        <PhoneNav
+          active={phoneTab}
+          view={view}
+          hasRepository={Boolean(path)}
+          changeCount={dirtyCount}
+          conflictCount={conflictCount}
+          busy={busy}
+          sheetOpen={phoneSheet}
+          onSheet={setPhoneSheet}
+          onTab={(tab) => {
+            hideTerminal();
+            if (tab === "commit") { openCommitPage(); return; }
+            setView(tab === "files" ? "explorer" : "history");
+            setPhonePage(tab === "branches" ? "branches" : "list");
+            if (tab === "history") setWipSelected(false);
+            setWipDiff(null);
+          }}
+          onView={(next) => { hideTerminal(); setView(next); }}
+          actions={phoneActions}
+        />
+      )}
       <footer className="ux-statusbar">
         <span className={message.toLowerCase().includes("error") ? "is-error" : ""} role="status" aria-live="polite">{message}</span>
         <span>{busy ? <><i className="ux-spinner" />Working…</> : revalidating ? <><i className="ux-spinner" />Updating…</> : path ? `${summary?.head?.slice(0, 8) || "no HEAD"} · ${changes.length ? `${changes.length} changed` : "clean"}` : "Ready"}</span>
@@ -1370,7 +1433,7 @@ export default function App() {
       <CloneDialog openDialog={cloneOpen} busy={busy} onClose={() => setCloneOpen(false)} onClone={submitClone} />
 
       {/* v6 GitKraken-style additions: integrated terminal, git executor log, keybindings, toasts */}
-      <TerminalPanel ref={terminalRef} open={terminalOpen} repositoryPath={path || undefined} />
+      <TerminalPanel ref={terminalRef} open={terminal !== "closed"} hidden={terminal === "hidden"} repositoryPath={path || undefined} />
       <GitLogModal open={gitLogOpen} onClose={() => setGitLogOpen(false)} />
       <KeyBindingsModal open={keybindingsOpen} onClose={() => setKeybindingsOpen(false)} onZoom={(direction) => zoom(direction)} />
       <ToastHost />

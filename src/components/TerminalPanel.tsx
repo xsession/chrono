@@ -1,3 +1,4 @@
+import { usePhone } from "../phone";
 import { getApiConnection } from "../api";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Terminal } from "xterm";
@@ -27,7 +28,10 @@ function wsUrl(): string {
   return `${proto}://${base.host}/api/terminal/ws${token}`;
 }
 
-export const TerminalPanel = forwardRef<TerminalPanelHandle, { open: boolean; repositoryPath?: string }>(function TerminalPanel({ open, repositoryPath }, ref) {
+/** Keys that an on-screen keyboard does not have. */
+const TERMINAL_KEYS: Array<[string, string]> = [["Esc", "\x1b"], ["Tab", "\t"], ["Ctrl+C", "\x03"], ["Ctrl+D", "\x04"], ["↑", "\x1b[A"], ["↓", "\x1b[B"], ["←", "\x1b[D"], ["→", "\x1b[C"]];
+
+export const TerminalPanel = forwardRef<TerminalPanelHandle, { open: boolean; /** Out of sight, with its shells running. */ hidden?: boolean; repositoryPath?: string }>(function TerminalPanel({ open, hidden = false, repositoryPath }, ref) {
   const [tabs, setTabs] = useState<TabInfo[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -64,9 +68,10 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, { open: boolean; re
     return term;
   }, []);
 
+  const phone = usePhone();
   const fitActive = useCallback(() => {
     const id = activeRef.current;
-    if (!id || !bodyRef.current) return;
+    if (!id || !bodyRef.current?.clientWidth) return;
     const term = termsRef.current.get(id);
     if (!term) return;
     const cols = Math.max(20, Math.floor(bodyRef.current.clientWidth / 8));
@@ -167,11 +172,19 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, { open: boolean; re
     selectTabIndex: (index: number) => setTabs((current) => { const tab = current[index]; if (tab) setActiveId(tab.id); return current; }),
   }), [open, createTab, closeTab]);
 
+  // The screen turns, and a phone's keyboard takes half of the height.
+  useEffect(() => {
+    if (!open || !bodyRef.current) return;
+    const observer = new ResizeObserver(() => fitActive());
+    observer.observe(bodyRef.current);
+    return () => observer.disconnect();
+  }, [open, fitActive]);
+
   if (!open) return null;
   const activeIndex = Math.max(0, tabs.findIndex((tab) => tab.id === activeId));
 
   return (
-    <section className="ux-terminal-panel" aria-label="Integrated terminal">
+    <section className="ux-terminal-panel" hidden={hidden} aria-label="Integrated terminal">
       <header className="ux-terminal-tabs">
         {tabs.map((tab, index) => (
           <button key={tab.id} type="button" className={`ux-terminal-tab ${index === activeIndex ? "is-active" : ""}`} onClick={() => setActiveId(tab.id)}>
@@ -188,6 +201,15 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, { open: boolean; re
           <div key={tab.id} data-term={tab.id} style={{ display: tab.id === activeId ? "block" : "none", width: "100%", height: "100%" }} />
         ))}
       </div>
+      {phone && (
+        <div className="phone-terminal-keys" role="toolbar" aria-label="Terminal keys">
+          {TERMINAL_KEYS.map(([label, data]) => (
+            // Keeps the focus, and with it the on-screen keyboard, in the terminal.
+            <button key={label} type="button" onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}
+              onClick={() => { if (activeId) send({ type: "input", id: activeId, data }); }}>{label}</button>
+          ))}
+        </div>
+      )}
     </section>
   );
 });

@@ -796,6 +796,24 @@ Output: `android/app/build/outputs/apk/debug/app-debug.apk`. The companion is a
 client: run a Chrono server (web build) over HTTPS, then enter its address in
 the app's Backend dialog.
 
+### Phone layout
+
+Phones, foldables and upright tablets get a layout for touch, in the Android app
+and in the browser alike. So does any window up to 720 px wide:
+
+- **Bottom bar:** History, Commit, Branches, Files, and *More* with all other
+  views, the terminal, the settings and the server connection.
+- **Pages:** a commit, a diff and the changes to commit open full screen. The
+  Android back button closes the top menu, dialog or page.
+- **Foldables:** unfolded, the history is on the left and the commit, or the
+  changes to commit, on the right, with the split at the fold. The layout follows
+  folding and unfolding, and keeps the page you are on. Upright tablets get the
+  two panes as well.
+- **Menus:** hold a commit, file or branch to open its menu.
+- **Files:** one tap opens a folder or file, `…` opens its menu.
+- **Terminal:** has a row with Esc, Tab, Ctrl+C, Ctrl+D and the arrow keys. Its
+  shells keep running while you are on another page.
+
 ## Production build (web)
 
 ```bash

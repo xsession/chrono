@@ -65,7 +65,7 @@ function MenuList({ items, onClose, depth, autoFocus }: { items: MenuItem[]; onC
         if (item.kind === "header") return <div key={item.id} className="gk-menu-header">{item.label}</div>;
         const hasSub = Boolean(item.submenu && item.submenu.length);
         return (
-          <div key={item.id} className={`gk-menu-row${openSub === item.id ? " is-open" : ""}`} onMouseEnter={() => setOpenSub(hasSub ? item.id : null)} ref={(element) => { if (element) rowRefs.current.set(item.id, element); else rowRefs.current.delete(item.id); }}>
+          <div key={item.id} className={`gk-menu-row${openSub === item.id ? " is-open" : ""}`} onPointerEnter={(event) => { if (event.pointerType === "mouse" && !document.documentElement.classList.contains("is-phone")) setOpenSub(hasSub ? item.id : null); }} ref={(element) => { if (element) rowRefs.current.set(item.id, element); else rowRefs.current.delete(item.id); }}>
             <button
               type="button"
               role="menuitem"

@@ -114,6 +114,15 @@ for (const control of ["Stage lines", "Unstage lines", "Discard lines", "Stage h
 }
 must("src/App.tsx", "LineStagingDiff", "WIP diff uses line staging");
 must("electron/main.cjs", "argvToDeepLink", "desktop shell maps --tgit arguments");
+// Phone layout: the bar, the sheet with everything else, and the back button.
+must("src/App.tsx", "<PhoneNav", "phone navigation is shown");
+must("src/components/PhoneNav.tsx", "navigationItems(", "the phone sheet lists the sidebar's views");
+for (const action of ['id: "open"', 'id: "clone"', 'id: "terminal"', 'id: "settings"', 'id: "server"']) must("src/App.tsx", action, `phone sheet offers ${action}`);
+must("src/App.tsx", "useBack(phoneAway, phoneHome)", "back leaves a phone page");
+must("src/App.tsx", "useTwoPane()", "unfolded foldables get two panes");
+must("src/phone.css", "horizontal-viewport-segments: 2", "the split follows the fold");
+must("src/phone.ts", "window.chronoBack = goBack", "back button entry point");
+must("android/app/src/main/java/hu/codelayer/chrono/MainActivity.java", "window.chronoBack()", "Android back button calls the page");
 
 console.log(`\n${checks} UI contract checks, ${failures} failures`);
 process.exitCode = failures ? 1 : 0;

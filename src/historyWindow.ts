@@ -32,21 +32,22 @@ export function visibleHistoryRows(
   scrollTop: number,
   viewportHeight: number,
   overscan = HISTORY_VIEWPORT_OVERSCAN,
+  rowHeight = HISTORY_ROW_HEIGHT,
 ): HistoryViewport {
   const total = Math.max(0, Math.floor(Number.isFinite(totalRows) ? totalRows : 0));
   if (total === 0) return { start: 0, end: 0, topSpacer: 0, bottomSpacer: 0 };
   const top = Math.max(0, Number.isFinite(scrollTop) ? scrollTop : 0);
-  const height = Math.max(HISTORY_ROW_HEIGHT, Number.isFinite(viewportHeight) ? viewportHeight : HISTORY_ROW_HEIGHT);
+  const height = Math.max(rowHeight, Number.isFinite(viewportHeight) ? viewportHeight : rowHeight);
   const padding = Math.max(0, Math.floor(Number.isFinite(overscan) ? overscan : HISTORY_VIEWPORT_OVERSCAN));
-  const firstVisible = Math.min(total - 1, Math.floor(top / HISTORY_ROW_HEIGHT));
-  const visibleCount = Math.max(1, Math.ceil(height / HISTORY_ROW_HEIGHT));
+  const firstVisible = Math.min(total - 1, Math.floor(top / rowHeight));
+  const visibleCount = Math.max(1, Math.ceil(height / rowHeight));
   const start = Math.max(0, firstVisible - padding);
   const end = Math.min(total, firstVisible + visibleCount + padding);
   return {
     start,
     end: Math.max(start, end),
-    topSpacer: start * HISTORY_ROW_HEIGHT,
-    bottomSpacer: Math.max(0, (total - end) * HISTORY_ROW_HEIGHT),
+    topSpacer: start * rowHeight,
+    bottomSpacer: Math.max(0, (total - end) * rowHeight),
   };
 }
 
