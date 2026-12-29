@@ -4,7 +4,10 @@ release
 android
 .git
 .github
-docs
+# The Help menu bundles these two; the rest of docs stays out.
+docs/*
+!docs/TUTORIAL.md
+!docs/THEORY_OF_OPERATION.md
 research_notes
 reports
 build
