@@ -6,6 +6,8 @@ import { Icon, type IconName } from "./Icon";
 
 export type RepositoryView =
   | "conflicts"
+  | "team"
+  | "wiki"
   | "changes"
   | "history"
   | "explorer"
@@ -67,6 +69,8 @@ export function navigationItems(changeCount: number, conflictCount: number): Nav
     { id: "explorer", label: "Explorer", icon: "folder" },
     { id: "submodules", label: "Submodules", icon: "submodule" },
     { id: "lfs", label: "Git LFS", icon: "layers" },
+    { id: "team", label: "Team", icon: "users" },
+    { id: "wiki", label: "Wiki", icon: "file" },
     { id: "forks", label: "Forks & upstreams", icon: "cloud" },
     { id: "ci", label: "CI / Actions", icon: "activity" },
     { id: "landscape", label: "Landscape map", icon: "map" },

@@ -32,6 +32,8 @@ import { hookSteps, saveHookSteps, type HookStep } from "./src/hookSteps.ts";
 import * as localLlm from "./src/localLlm.ts";
 import * as forks from "./src/forks.ts";
 import * as lineStaging from "./src/lineStaging.ts";
+import * as team from "./src/team.ts";
+import * as wiki from "./src/wiki.ts";
 import * as submodules from "./src/submodules.ts";
 import * as submoduleIntegrate from "./src/submoduleIntegrate.ts";
 import * as lfs from "./src/lfs.ts";
@@ -129,7 +131,7 @@ const READ_ROUTES = new Set([
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
   "repository_operation_state", "undo_state", "safety_list", "last_commit_message", "commit_offset", "diff_commit_files",
   "submodule_tree", "submodule_detached_plan", "submodule_integrate_plan", "ci_runs", "ci_latest", "ci_jobs", "ci_log", "ci_workflows", "lfs_status", "lfs_check", "lfs_locks", "repository_trust", "file_diff_side", "stash_files", "stash_file_diff", "commit_signatures", "search_advanced",
-  "fork_point", "predict_conflicts", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
+  "fork_point", "predict_conflicts", "team_activity", "team_patch", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
   "explorer_list", "explorer_properties", "explorer_diff_files", "explorer_diff_previous", "explorer_file_sides",
   "landscape_recent", "fork_tree",
 ]);
@@ -654,6 +656,15 @@ const routes: Record<string, Handler> = {
   fork_point: (body) => features.forkPoint(bodyPath(body), optStr(body.branch), optStr(body.base)),
 
   // ---- Roadmap Tier 2 -------------------------------------------------------
+  wiki_status: (body) => wiki.wikiStatus(bodyPath(body)),
+  wiki_setup: (body) => wiki.wikiSetup(bodyPath(body)),
+  wiki_page: (body) => wiki.wikiPage(bodyPath(body), str(body.file, "file")),
+  wiki_save: (body) => wiki.wikiSave(bodyPath(body), str(body.file, "file"), typeof body.text === "string" ? body.text : "", optStr(body.message)),
+  wiki_delete: (body) => wiki.wikiDelete(bodyPath(body), str(body.file, "file")),
+  wiki_pull: (body) => wiki.wikiPull(bodyPath(body)),
+  wiki_push: (body) => wiki.wikiPush(bodyPath(body)),
+  team_activity: (body) => team.teamActivity(bodyPath(body), typeof body.days === "number" ? body.days : 30),
+  team_patch: (body) => team.sharePatch(bodyPath(body), body.kind === "branch" ? "branch" : "working"),
   predict_conflicts: (body) => {
     const mode = body.mode === "cherry-pick" || body.mode === "revert" || body.mode === "rebase" ? body.mode : "merge";
     return features.predictConflicts(bodyPath(body), mode, str(body.source, "source"), optStr(body.target));

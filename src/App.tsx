@@ -20,7 +20,7 @@ import { RebasePlanner } from "./components/RebasePlanner";
 import { RepoTabs } from "./components/RepoTabs";
 import { SplitHandle } from "./components/SplitHandle";
 import { useStoredWidth } from "./components/ColumnGrip";
-import { TerminalPanel, type TerminalPanelHandle } from "./components/TerminalPanel";
+import { TerminalPanel, type TerminalGit, type TerminalPanelHandle } from "./components/TerminalPanel";
 import { GitLogModal } from "./components/GitLogModal";
 import { KeyBindingsModal } from "./components/KeyBindingsModal";
 import { ToastHost } from "./components/ToastHost";
@@ -32,6 +32,8 @@ import { moveTagByName, moveTagHere } from "./tagMove";
 import type { RefTag } from "./graph";
 import { pushToast, clearToasts, dismissToast } from "./toastBus";
 import { GitIntelligencePanel } from "./components/GitIntelligencePanel";
+import { TeamView } from "./components/TeamView";
+import { WikiView } from "./components/WikiView";
 import { GkToolbar } from "./components/gk/GkToolbar";
 import { GkLeftPanel } from "./components/gk/GkLeftPanel";
 import { GkWipPanel } from "./components/gk/GkWipPanel";
@@ -701,6 +703,16 @@ export default function App() {
     if (picked) return switchTo(picked);
   }, [path, summary?.head, runRepositoryAction]);
 
+  // What the terminal's Git help completes from.
+  const terminalGit = useMemo<TerminalGit | null>(() => (path && summary ? {
+    current: summary.branch, ahead: summary.ahead, behind: summary.behind, changed: changes.length,
+    branches: branches.filter((branch) => !branch.remote).map((branch) => branch.name),
+    remoteBranches: branches.filter((branch) => branch.remote).map((branch) => branch.name),
+    remotes: remoteNames ?? [],
+    tags: (api.known.refGroups(path)?.tags ?? []).map((tag) => tag.name).slice(0, 200),
+    files: changes.map((change) => change.path).slice(0, 200),
+  } : null), [path, summary, changes, branches, remoteNames]);
+
   /** The remote a moved tag would be updated on. */
   const tagRemote = remoteNames?.includes("origin") ? "origin" : remoteNames?.[0] ?? null;
   const moveTagTo = useCallback(async (name: string, commit: CommitRecord) => {
@@ -1108,6 +1120,8 @@ export default function App() {
     { id: "update", title: "Check for Chrono updates", category: "Application", keywords: ["update", "upgrade", "new version", "release", "version"], run: () => void checkNow(setUpdateInfo) },
     { id: "ci", title: "CI: workflow runs, pipelines and their logs", category: "Repository", keywords: ["actions", "github actions", "pipelines", "gitlab ci", "builds", "workflow", "checks"], disabled: !path, run: () => setView("ci") },
     { id: "lfs", title: "Git LFS: tracked patterns, files, locks", category: "Repository", keywords: ["lfs", "large files", "lock", "track", "binary"], disabled: !path, run: () => setView("lfs") },
+    { id: "team", title: "Team: who is working on what, overlaps with my changes", category: "Repository", keywords: ["teammates", "collaboration", "conflict", "patch", "share"], disabled: !path, run: () => setView("team") },
+    { id: "wiki", title: "Wiki: read, edit and publish the repository's wiki", category: "Repository", keywords: ["github", "documentation", "pages", "markdown"], disabled: !path, run: () => setView("wiki") },
     { id: "forks", title: "Forks & upstreams (sync forks, also in submodules)", category: "Repository", disabled: !path, run: () => setView("forks") },
     { id: "landscape", title: "Open codebase landscape map", category: "Explore", keywords: ["map", "islands", "imports", "dependencies", "architecture", "terrain"], disabled: !path, run: () => setView("landscape") },
     { id: "refs", title: "Open references browser", category: "Repository", keywords: ["branches", "remotes", "tags", "worktrees", "stashes", "submodules"], disabled: !path, run: () => setView("refs") },
@@ -1459,6 +1473,12 @@ export default function App() {
               }}
             />
           )}
+          {path && view === "team" && (
+            <TeamView repositoryPath={path} refreshKey={refreshKey} busy={busy} run={runRepositoryAction} onSelectRevision={(sha) => { setView("history"); void selectRevision(sha); }} />
+          )}
+          {path && view === "wiki" && (
+            <WikiView repositoryPath={path} onOpenRepository={(target) => void openRepoTab(target)} />
+          )}
           {path && view === "forks" && (
             <ForksView
               repositoryPath={path}
@@ -1539,7 +1559,9 @@ export default function App() {
       <CloneDialog openDialog={cloneOpen} busy={busy} onClose={() => setCloneOpen(false)} onClone={submitClone} />
 
       {/* v6 GitKraken-style additions: integrated terminal, git executor log, keybindings, toasts */}
-      <TerminalPanel ref={terminalRef} open={terminal !== "closed"} hidden={terminal === "hidden"} repositoryPath={path || undefined} />
+      <TerminalPanel ref={terminalRef} open={terminal !== "closed"} hidden={terminal === "hidden"} repositoryPath={path || undefined} git={terminalGit}
+        onOpenCommit={(sha) => { hideTerminal(); setView("history"); void selectRevision(commits.find((commit) => commit.id.startsWith(sha))?.id ?? sha); }}
+        onGitCommand={() => { window.setTimeout(() => void refresh(), 900); window.setTimeout(() => void refresh(), 4000); }} />
       <GitLogModal open={gitLogOpen} onClose={() => setGitLogOpen(false)} />
       <HelpDialog doc={helpDoc} onDoc={setHelpDoc} onClose={() => setHelpDoc(null)} />
       <KeyBindingsModal open={keybindingsOpen} onClose={() => setKeybindingsOpen(false)} onZoom={(direction) => zoom(direction)} />

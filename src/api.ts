@@ -6,7 +6,7 @@ import type {
   CloneRequest,
   CommandResult,
   ConflictFileDetail,
-  ConflictHistory, ConflictSuggestion,
+  ConflictHistory, WikiStatus, TeamActivity, ConflictSuggestion,
   ConflictFileSummary,
   ConflictResolutionRequest,
   ConflictResolutionResult,
@@ -176,7 +176,7 @@ const READ_ROUTES = new Set([
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
   "repository_operation_state", "undo_state", "safety_list", "last_commit_message", "commit_offset", "diff_commit_files",
   "submodule_tree", "submodule_detached_plan", "file_diff_side", "stash_files", "stash_file_diff", "commit_signatures", "search_advanced",
-  "fork_point", "predict_conflicts", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
+  "fork_point", "predict_conflicts", "team_activity", "team_patch", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
   "landscape_recent", "fork_tree",
 ]);
 const repoReads = new Map<string, AbortController>();
@@ -296,7 +296,7 @@ const REMEMBERED_ROUTES = new Set([
 ]);
 // Routes outside READ_ROUTES that change nothing in a repository either.
 const OTHER_READS = new Set([
-  "repository_wait_change", "conflict_detail", "conflict_suggest", "git_log", "draft_commit_message", "tag_remote_state", "lfs_status", "lfs_check", "lfs_locks",
+  "repository_wait_change", "conflict_detail", "conflict_suggest", "wiki_status", "wiki_page", "git_log", "draft_commit_message", "tag_remote_state", "lfs_status", "lfs_check", "lfs_locks",
   "submodule_removal_check", "submodule_push_check", "submodule_manifest", "landscape_scan", "landscape_history",
   "superproject_chain", "repository_trust", "list_folders", "explorer_list", "resolve_shell_paths", "explorer_properties",
   "explorer_diff_files", "explorer_diff_previous", "explorer_file_sides", "signing_config", "perf_status", "hooks_list", "hook_steps",
@@ -693,6 +693,18 @@ export const api = {
   forkPoint: (path: string, branch: string | null = null, base: string | null = null) => invoke<ForkPointInfo>("fork_point", { path, branch, base }),
 
   // Roadmap Tier 2
+  // The repository's wiki (a second Git repository at <repository>.wiki.git).
+  wikiStatus: (path: string) => invoke<WikiStatus>("wiki_status", { path }),
+  wikiSetup: (path: string) => invoke<WikiStatus>("wiki_setup", { path }),
+  wikiPage: (path: string, file: string) => invoke<{ file: string; title: string; text: string }>("wiki_page", { path, file }),
+  wikiSave: (path: string, file: string, text: string, message: string | null = null) => invoke<WikiStatus>("wiki_save", { path, file, text, message }),
+  wikiDelete: (path: string, file: string) => invoke<WikiStatus>("wiki_delete", { path, file }),
+  wikiPull: (path: string) => invoke<WikiStatus>("wiki_pull", { path }),
+  wikiPush: (path: string) => invoke<WikiStatus>("wiki_push", { path }),
+  /** Who is working on what: recent authors, their branches, overlaps with your changes. */
+  teamActivity: (path: string, days = 30) => invoke<TeamActivity>("team_activity", { path, days }),
+  /** Your uncommitted changes, or your branch against the base, as patch text. */
+  teamPatch: (path: string, kind: "working" | "branch") => invoke<{ name: string; text: string; files: number }>("team_patch", { path, kind }),
   predictConflicts: (path: string, mode: "merge" | "cherry-pick" | "revert" | "rebase", source: string, target: string | null = null) =>
     invoke<ConflictPrediction>("predict_conflicts", { path, mode, source, target }),
   cleanupCandidates: (path: string, target: string | null = null, staleDays = 90) => invoke<{ target: string; candidates: CleanupCandidate[] }>("cleanup_candidates", { path, target, staleDays }),

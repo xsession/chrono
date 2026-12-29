@@ -1092,3 +1092,12 @@ export type UpdateResult = { message: string; next: "restart" | "quit" | "none";
 
 /** A resolution the AI assistant suggests for one conflict. */
 export type ConflictSuggestion = { resolution: string; explanation: string; confidence: "high" | "medium" | "low"; source: string; model: string };
+
+/** Team view: a branch somebody is working on that the base branch does not have yet. */
+export type TeamBranch = { name: string; remote: boolean; tip: string; date: string; subject: string; ahead: number; behind: number; files: string[]; fileCount: number; overlap: string[]; conflicts: string[] | null };
+export type TeamMember = { name: string; email: string; me: boolean; lastActive: string; commits: number; branches: TeamBranch[] };
+export type TeamActivity = { base: string | null; current: string | null; me: { name: string; email: string }; days: number; myFiles: string[]; members: TeamMember[]; truncated: boolean; predicted: boolean };
+
+/** The repository's wiki as Chrono has it. */
+export type WikiPage = { file: string; title: string; special: boolean; markdown: boolean };
+export type WikiStatus = { remote: string | null; url: string | null; webUrl: string | null; cloned: boolean; dir: string; pages: WikiPage[]; ahead: number; behind: number; dirty: number };

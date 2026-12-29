@@ -62,7 +62,7 @@ for (const control of ["clickWidgetButton", "runScript", "setThemeId", "setDockP
   must("src/components/CherryParityPanel.tsx", control, `workbench binds ${control}`);
 }
 
-for (const route of ["list_tags", "create_tag", "delete_tag", "move_tag", "merge_branch", "working_tree_diff", "unstaged_file_diff", "stage_hunks", "clean_untracked", "list_tree", "file_at_revision", "export_revision", "create_patch", "save_patch", "apply_patch", "commit_activity", "diff_revisions", "reference_groups", "create_branch_at", "reset_to_commit", "repository_remotes", "range_diff", "repository_health", "draft_commit_message"]) {
+for (const route of ["team_activity", "team_patch", "wiki_status", "wiki_setup", "wiki_page", "wiki_save", "wiki_delete", "wiki_pull", "wiki_push", "list_tags", "create_tag", "delete_tag", "move_tag", "merge_branch", "working_tree_diff", "unstaged_file_diff", "stage_hunks", "clean_untracked", "list_tree", "file_at_revision", "export_revision", "create_patch", "save_patch", "apply_patch", "commit_activity", "diff_revisions", "reference_groups", "create_branch_at", "reset_to_commit", "repository_remotes", "range_diff", "repository_health", "draft_commit_message"]) {
   must("server/index.ts", `${route}:`, `server exposes ${route}`);
 }
 
@@ -123,6 +123,10 @@ must("src/App.tsx", "useTwoPane()", "unfolded foldables get two panes");
 must("src/phone.css", "horizontal-viewport-segments: 2", "the split follows the fold");
 must("src/phone.ts", "window.chronoBack = goBack", "back button entry point");
 must("android/app/src/main/java/hu/codelayer/chrono/MainActivity.java", "window.chronoBack()", "Android back button calls the page");
+
+for (const control of ["api.teamActivity", "api.teamPatch", "api.applyPatch", "Copy a heads-up", "Share my changes", "Apply a patch", "Fetch & refresh", "Check out"]) must("src/components/TeamView.tsx", control, `team binds ${control}`);
+for (const control of ["api.wikiSetup", "api.wikiSave", "api.wikiPush", "api.wikiPull", "api.wikiDelete", "Get the wiki", "Save &amp; publish", "Open as repository", "New page"]) must("src/components/WikiView.tsx", control, `wiki binds ${control}`);
+for (const control of ["term.onData", "registerLinkProvider", "attachCustomKeyEventHandler", "suggest(", "warning(", "onGitCommand"]) must("src/components/TerminalPanel.tsx", control, `terminal binds ${control}`);
 
 console.log(`\n${checks} UI contract checks, ${failures} failures`);
 process.exitCode = failures ? 1 : 0;
