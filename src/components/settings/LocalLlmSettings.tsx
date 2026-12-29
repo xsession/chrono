@@ -32,11 +32,13 @@ export function NetworkAiFields({ settings, form, setForm, busy, save }: FormPro
   const [key, setKey] = useState("");
   const [models, setModels] = useState<string[] | null>(null);
   const [finding, setFinding] = useState(false);
-  const find = async () => {
+  const find = async (quiet = false) => {
     if (!form.netUrl?.trim()) return;
     setFinding(true);
-    try { setModels(await api.aiNetworkModels(form.netUrl.trim(), key.trim() || null)); } catch (error) { setModels(null); pushToast(errorText(error), "error", 9000); } finally { setFinding(false); }
+    try { setModels(await api.aiNetworkModels(form.netUrl.trim(), key.trim() || null)); } catch (error) { setModels(null); if (!quiet) pushToast(errorText(error), "error", 9000); } finally { setFinding(false); }
   };
+  // Ask once when the section opens, so the list is there without a click.
+  useEffect(() => { void find(true); }, []);
   return (
     <>
       <div className="st-grid">
@@ -45,16 +47,23 @@ export function NetworkAiFields({ settings, form, setForm, busy, save }: FormPro
         </label>
         <label>Model
           <span className="st-inline">
-            <input list="st-net-models" value={form.netModel ?? ""} onChange={(event) => setForm({ netModel: event.target.value })} placeholder="the server's default" />
+            <input value={form.netModel ?? ""} onChange={(event) => setForm({ netModel: event.target.value })} placeholder="the server's default" />
             <button type="button" className="ux-button" disabled={busy || finding || !form.netUrl?.trim()} onClick={() => void find()}>{finding ? "Asking…" : "Find models"}</button>
           </span>
-          <datalist id="st-net-models">{(models ?? []).map((model) => <option key={model} value={model} />)}</datalist>
         </label>
         <label>API key{settings.netKeySaved ? " (saved; type to replace)" : " (if the server needs one)"}
           <input type="password" autoComplete="off" value={key} onChange={(event) => setKey(event.target.value)} placeholder={settings.netKeySaved ? "••••••••" : "optional"} />
         </label>
       </div>
-      {models && <p className="st-note">{models.length ? `The server offers: ${models.join(", ")}` : "The server lists no models; it uses the one it was started with."}</p>}
+      {/* Buttons, not a datalist: a datalist hides every entry that does not match the text already in the field. */}
+      {models && (models.length ? (
+        <div className="st-model-list" role="listbox" aria-label="Models on the server">
+          <span className="st-note">The server offers {models.length} {models.length === 1 ? "model" : "models"}; click one to use it:</span>
+          {models.map((model) => (
+            <button key={model} type="button" role="option" aria-selected={model === form.netModel} className={`st-model-chip${model === form.netModel ? " is-active" : ""}`} onClick={() => setForm({ netModel: model })}>{model}</button>
+          ))}
+        </div>
+      ) : <p className="st-note">The server lists no models; it uses the one it was started with.</p>)}
       <p className="st-note">Any OpenAI-compatible server works: llama.cpp's <code>llama-server</code>, LM Studio, vLLM, LocalAI, or another Chrono running self-hosted llama.cpp with "Listen on the local network". Diffs are sent to that machine.</p>
       <div className="st-row-actions">
         {key.trim() && <button type="button" className="ux-button" disabled={busy} onClick={() => void save({ netKey: key.trim() }).then(() => setKey(""))}>Save key</button>}
