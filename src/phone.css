@@ -258,3 +258,6 @@
 .is-phone .help-contents { display: none; }
 .is-phone .help-body { padding: 4px 14px 30px; font-size: 14.5px; }
 .is-phone .help-tabs button { height: 40px; font-size: 14px; }
+.is-phone .si-row { grid-template-columns: 22px minmax(0, 1fr) auto; row-gap: 2px; }
+.is-phone .si-row > .si-message { grid-column: 2 / -1; }
+.is-phone .si-mode button { height: 40px; }

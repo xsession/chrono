@@ -28,6 +28,8 @@ import { sagaBus } from "./sagas/bus";
 import { buildSagaHandlers } from "./sagas/registry";
 import { setSagaActions, type SagaActions } from "./sagas/actions";
 import type { SagaResult } from "./sagas/bus";
+import { moveTagByName, moveTagHere } from "./tagMove";
+import type { RefTag } from "./graph";
 import { pushToast, clearToasts, dismissToast } from "./toastBus";
 import { GitIntelligencePanel } from "./components/GitIntelligencePanel";
 import { GkToolbar } from "./components/gk/GkToolbar";
@@ -36,7 +38,7 @@ import { GkWipPanel } from "./components/gk/GkWipPanel";
 import { SubmoduleMap, addSubmoduleFlow } from "./components/gk/SubmoduleMap";
 import { LineStagingDiff } from "./components/gk/LineStagingDiff";
 import { FileExplorer } from "./components/explorer/FileExplorer";
-import { DialogHost, askConfirm, askText } from "./components/DialogHost";
+import { askChoice, DialogHost, askConfirm, askText } from "./components/DialogHost";
 import { PushCheckDialog } from "./components/gk/PushCheckDialog";
 import { FixItDialog, type FixItRequest } from "./components/gk/FixItDialog";
 import { SafetyDialog, restoreSafetySnapshot } from "./components/gk/SafetyDialog";
@@ -670,6 +672,44 @@ export default function App() {
     });
   }, [path, runRepositoryAction]);
 
+  /** Double-click on a commit in the graph: check out the branch that is on
+   *  it (asking when there are several), or the commit itself. */
+  const checkoutCommitRow = useCallback(async (commit: CommitRecord, refs: RefTag[]) => {
+    if (!path) return;
+    const short = commit.id.slice(0, 8);
+    const branchesHere = refs.filter((ref) => ref.kind === "branch" && !ref.current);
+    const onHead = summary?.head === commit.id;
+    if (onHead && !branchesHere.length) { pushToast(`${short} is already checked out`, "info", 2500); return; }
+    const switchTo = (ref: RefTag) => {
+      if (ref.local) return runRepositoryAction(`Checkout ${ref.name}`, () => api.switchBranch(path, ref.name));
+      const remote = ref.remotes.find((name) => name.startsWith("origin/")) ?? ref.remotes[0];
+      return remote ? runRepositoryAction(`Checkout ${remote}`, () => api.checkoutRemoteBranch(path, remote)) : Promise.resolve();
+    };
+    const detach = async () => {
+      let done = false;
+      await runRepositoryAction(`Checkout ${short}`, async () => { await api.workflow(path, { operation: "checkout_tag", args: [commit.id] }); done = true; });
+      if (done) pushToast(`On commit ${short} with no branch (detached HEAD). Double-click a branch to get back.`, "info", 7000);
+    };
+    if (!branchesHere.length) return detach();
+    if (branchesHere.length === 1) return switchTo(branchesHere[0]);
+    const choice = await askChoice(`Check out at ${short}`, [
+      ...branchesHere.map((ref) => ({ value: `b:${ref.name}`, label: ref.name, description: ref.local ? "local branch" : `from ${ref.remotes[0]}: creates a local branch that tracks it` })),
+      ...(onHead ? [] : [{ value: "detach", label: `Commit ${short} itself`, description: "no branch (detached HEAD)" }]),
+    ], `“${commit.subject}”`);
+    if (choice === "detach") return detach();
+    const picked = branchesHere.find((ref) => `b:${ref.name}` === choice);
+    if (picked) return switchTo(picked);
+  }, [path, summary?.head, runRepositoryAction]);
+
+  /** The remote a moved tag would be updated on. */
+  const tagRemote = remoteNames?.includes("origin") ? "origin" : remoteNames?.[0] ?? null;
+  const moveTagTo = useCallback(async (name: string, commit: CommitRecord) => {
+    if (path) await moveTagByName(path, name, commit, runRepositoryAction, tagRemote);
+  }, [path, runRepositoryAction, tagRemote]);
+  const moveTagHereAt = useCallback(async (commit: CommitRecord) => {
+    if (path) await moveTagHere(path, commit, runRepositoryAction, tagRemote);
+  }, [path, runRepositoryAction, tagRemote]);
+
   const resetToCommit = useCallback(async (commit: CommitRecord, mode: "soft" | "mixed" | "hard") => {
     if (!path) return;
     await runRepositoryAction(`Reset to ${commit.id.slice(0, 8)} (${mode})`, async () => {
@@ -1280,8 +1320,18 @@ export default function App() {
               onOpenRepository={(target) => void openRepoTab(target)}
             />
           )}
-          {path && view === "conflicts" && conflictCount > 0 && (
-            <ConflictCenter repositoryPath={path} operation={operation.operation} onRepositoryChanged={() => refresh()} />
+          {path && view === "conflicts" && (conflictCount > 0 || operationActive) && (
+            <ConflictCenter
+              repositoryPath={path}
+              operation={operation.operation}
+              conflictKey={changes.filter((change) => change.conflicted).map((change) => change.path).join("\n")}
+              canContinue={operation.canContinue && !busy}
+              onContinue={async () => { if (await runOperationAction("continue")) setView("history"); }}
+              onRepositoryChanged={() => refresh()}
+            />
+          )}
+          {path && view === "conflicts" && conflictCount === 0 && !operationActive && (
+            <div className="ux-conflict-center ux-conflicts-done"><Icon name="check" /><h2>No conflicts</h2><p>Nothing is in conflict in this repository.</p><button type="button" className="ux-button" onClick={() => setView("history")}>Back to the graph</button></div>
           )}
           {path && view === "history" && (
             <div className={`gk-workspace${leftPanelOpen ? "" : " no-left"} phone-${phonePage === "commit" ? "details" : phonePage}`} style={leftPanelOpen && !phone ? { gridTemplateColumns: `${leftPanelWidth}px 6px minmax(0, 1fr)` } : undefined}>
@@ -1307,13 +1357,14 @@ export default function App() {
                 repositoryPath={path} commits={commits} branches={branches} headSha={summary?.head ?? undefined}
                 selected={wipSelected ? null : selectedCommit}
                 onSelect={(commit) => { setWipSelected(false); setWipDiff(null); setSelectedCommit(commit); setPhonePage("details"); }}
-                onCopyCommit={copyCommitSha} onCommitAction={runCommitAction} onCreateBranchAt={createBranchAt} onCreateTagAt={createTagAt} onResetTo={resetToCommit}
+                onCopyCommit={copyCommitSha} onCommitAction={runCommitAction} onCreateBranchAt={createBranchAt} onCreateTagAt={createTagAt} onMoveTag={moveTagTo} onMoveTagHere={moveTagHereAt} refreshKey={refreshKey} onResetTo={resetToCommit}
                 actionBusy={busy || operationActive} onOpenWorktree={refresh}
                 historyHasNewer={historyHasNewer} historyHasMore={historyHasMore} historyLoading={historyLoading} historyLoadingDirection={historyLoadingDirection} onLoadNewer={loadNewerHistory} onLoadMore={loadOlderHistory}
                 wipNode={{ count: dirtyCount, conflicts: conflictCount, branch: summary?.branch ?? null, selected: wipSelected, onSelect: () => { setWipSelected(true); setPhonePage("commit"); } }}
                 scrollTo={scrollTo}
                 showDiff={!phone || twoPane || phonePage === "details"}
                 extraActions={graphExtraActions}
+                onCheckoutCommit={checkoutCommitRow}
                 onCheckoutRef={(ref) => {
                   if (ref.kind === "tag") return runRepositoryAction(`Checkout ${ref.name}`, () => api.workflow(path, { operation: "checkout_tag", args: [ref.name] }));
                   if (ref.local) return runRepositoryAction(`Checkout ${ref.name}`, () => api.switchBranch(path, ref.name));

@@ -33,6 +33,7 @@ import * as localLlm from "./src/localLlm.ts";
 import * as forks from "./src/forks.ts";
 import * as lineStaging from "./src/lineStaging.ts";
 import * as submodules from "./src/submodules.ts";
+import * as submoduleIntegrate from "./src/submoduleIntegrate.ts";
 import * as lfs from "./src/lfs.ts";
 import * as ci from "./src/ci.ts";
 import * as updater from "./src/updater.ts";
@@ -122,12 +123,12 @@ const strList = (value: unknown): string[] => Array.isArray(value) ? value.filte
 const READ_ROUTES = new Set([
   "repository_wait_change",
   "repository_summary", "repository_remotes", "push_target", "repository_history", "repository_history_page", "history_query",
-  "repository_status", "repository_branches", "repository_conflicts", "conflict_plan", "search_commits", "commit_details",
+  "repository_status", "repository_branches", "repository_conflicts", "conflict_plan", "conflict_resolved", "conflict_history", "search_commits", "commit_details",
   "commit_file_diff", "list_tags", "reference_groups", "working_tree_diff", "unstaged_file_diff", "list_tree",
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
   "repository_operation_state", "undo_state", "safety_list", "last_commit_message", "commit_offset", "diff_commit_files",
-  "submodule_tree", "submodule_detached_plan", "ci_runs", "ci_latest", "ci_jobs", "ci_log", "ci_workflows", "lfs_status", "lfs_check", "lfs_locks", "repository_trust", "file_diff_side", "stash_files", "stash_file_diff", "commit_signatures", "search_advanced",
+  "submodule_tree", "submodule_detached_plan", "submodule_integrate_plan", "ci_runs", "ci_latest", "ci_jobs", "ci_log", "ci_workflows", "lfs_status", "lfs_check", "lfs_locks", "repository_trust", "file_diff_side", "stash_files", "stash_file_diff", "commit_signatures", "search_advanced",
   "fork_point", "predict_conflicts", "cleanup_candidates", "file_blob", "sparse_status", "notes_get",
   "explorer_list", "explorer_properties", "explorer_diff_files", "explorer_diff_previous", "explorer_file_sides",
   "landscape_recent", "fork_tree",
@@ -263,6 +264,9 @@ const routes: Record<string, Handler> = {
   conflict_detail: (body) =>
     conflictCenter.conflictDetail(bodyPath(body), str(body.file, "file")),
   conflict_plan: (body) => conflictSolver.planConflicts(bodyPath(body)),
+  conflict_resolved: (body) => conflictCenter.resolvedConflicts(bodyPath(body)),
+  conflict_history: (body) => conflictCenter.conflictHistory(bodyPath(body), str(body.file, "file")),
+  conflict_reopen: (body) => conflictCenter.reopenConflict(bodyPath(body), str(body.file, "file")),
   conflict_solve: (body) => gk.journaled(bodyPath(body), "Solve conflicts", "keep", () => conflictSolver.solveConflicts(bodyPath(body), body.files === undefined ? null : strArray(body.files, "files"))),
   conflict_start_merge: (body) => conflictSolver.startSubmoduleMerge(bodyPath(body), str(body.file, "file")),
   resolve_conflict: (body) =>
@@ -355,6 +359,7 @@ const routes: Record<string, Handler> = {
   create_tag: (body) =>
     repo.createTag(bodyPath(body), str(body.name, "name"), str(body.revision, "revision"), typeof body.message === "string" ? body.message : ""),
   delete_tag: (body) => repo.deleteTag(bodyPath(body), str(body.name, "name")),
+  move_tag: (body) => repo.moveTag(bodyPath(body), str(body.name, "name"), str(body.revision, "revision")),
   merge_branch: (body) =>
     gk.journaled(bodyPath(body), `Merge ${String(body.branch)}`, "keep", () => repo.mergeBranch(bodyPath(body), str(body.branch, "branch"), (body.strategy === "ff-only" ? "ff-only" : body.strategy === "squash" ? "squash" : "no-ff"))),
   working_tree_diff: (body) => repo.workingTreeDiff(bodyPath(body), str(body.file, "file")),
@@ -542,6 +547,11 @@ const routes: Record<string, Handler> = {
   submodule_push_check: (body) => submodules.submodulePushCheck(bodyPath(body), { fetch: body.fetch !== false }),
   submodule_push_fix: (body) => submodules.submodulePushFix(bodyPath(body), str(body.target, "target"), str(body.fix, "fix") as submodules.SubmodulePushFix, { branch: typeof body.branch === "string" ? body.branch : undefined }),
   submodule_bulk: (body) => submodules.submoduleBulk(bodyPath(body), str(body.action, "action") as submodules.SubmoduleBulkAction, strArray(body.targets, "targets")),
+  submodule_integrate_plan: (body) => submoduleIntegrate.integratePlan(bodyPath(body), strArray(body.targets, "targets")),
+  submodule_integrate: (body) => submoduleIntegrate.integrateBranches(bodyPath(body), {
+    targets: strArray(body.targets, "targets"), mode: str(body.mode, "mode") as submoduleIntegrate.IntegrateMode, source: str(body.source, "source"), target: optStr(body.target) ?? "",
+    preview: body.preview === true, keepConflicts: body.keepConflicts === true, noFastForward: body.noFastForward === true, record: body.record === true,
+  }),
   submodule_foreach: (body) => submodules.submoduleForeach(bodyPath(body), str(body.command, "command"), strArray(body.targets, "targets")),
   submodule_manifest: (body) => submodules.submoduleManifest(bodyPath(body)),
   // Codebase landscape map: one record per source file (imports, symbols, size).

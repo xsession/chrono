@@ -51,6 +51,29 @@ git(repo, "tag", "v3", second);
 await tagAction(repo, "force_push_all", "", "origin");
 eq([remoteTag(), git(bare, "rev-parse", "v3")], [first, second], "force push all replaces moved tags and pushes new ones");
 
+// Moving a tag to another commit.
+const { moveTag, listTags } = await import("../server/src/repo.ts");
+git(repo, "tag", "light", first);
+await moveTag(repo, "light", second);
+eq([git(repo, "rev-parse", "light"), git(repo, "cat-file", "-t", "light")], [second, "commit"], "a lightweight tag moves and stays lightweight");
+git(repo, "tag", "-a", "--cleanup=whitespace", "rel", "-m", "Release one", "-m", "First line of the notes\n# not a comment\n\nSecond paragraph", first);
+await moveTag(repo, "rel", second);
+eq([git(repo, "rev-parse", "rel^{commit}"), git(repo, "cat-file", "-t", "rel")], [second, "tag"], "an annotated tag moves and stays annotated");
+eq(git(repo, "for-each-ref", "--format=%(contents)", "refs/tags/rel"), "Release one\n\nFirst line of the notes\n# not a comment\n\nSecond paragraph", "its message is kept, lines starting with # included");
+await moveTag(repo, "rel", "HEAD~1");
+eq(git(repo, "rev-parse", "rel^{commit}"), first, "the target can be any revision, not only an id");
+eq((await listTags(repo)).find((tag) => tag.name === "rel")?.target, first, "the tag list shows the new commit");
+await assert.rejects(() => moveTag(repo, "rel", first), /already points at/); checks += 1; console.log("  ok  moving to the commit it is on is refused");
+await assert.rejects(() => moveTag(repo, "nope", first), /there is no tag nope/); checks += 1; console.log("  ok  a tag that does not exist is not created");
+await assert.rejects(() => moveTag(repo, "rel", "no-such-rev"), /not a commit/); checks += 1; console.log("  ok  an unknown revision is refused");
+await assert.rejects(() => moveTag(repo, "rel", "--force")); checks += 1;
+eq(git(repo, "rev-parse", "rel^{commit}"), first, "a refused move leaves the tag where it was");
+const tree = git(repo, "rev-parse", "HEAD^{tree}");
+git(repo, "tag", "odd", tree);
+await moveTag(repo, "odd", second);
+eq(git(repo, "rev-parse", "odd"), second, "a tag on something other than a commit can be moved to a commit");
+git(repo, "tag", "-d", "light"); git(repo, "tag", "-d", "rel"); git(repo, "tag", "-d", "odd");
+
 await assert.rejects(() => tagAction(repo, "force_push", "v1", "origin", { expect: "nothex" }), /invalid expected/); checks += 1;
 await assert.rejects(() => tagAction(repo, "force_push", "--x", "origin")); checks += 1;
 fs.rmSync(temp, { recursive: true, force: true });

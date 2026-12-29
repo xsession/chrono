@@ -11,6 +11,7 @@ import { Icon, type IconName } from "../Icon";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { askChoice, askConfirm, askFields, askText } from "../DialogHost";
 import { pushToast } from "../../toastBus";
+import { forcePushTag as forcePushTagFlow, moveTag as moveTagFlow, TAG_DRAG_TYPE } from "../../tagMove";
 import { pushToSubmenu } from "./pushTargetMenu";
 import { plural } from "../../plural";
 import type { ForkStatus } from "../../types";
@@ -369,29 +370,16 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
     } catch (reason) { pushToast(String(reason).replace(/^Error: /, ""), "error"); }
   };
 
-  /** Force push one tag after showing what the remote has; the push only
-   *  replaces the remote tag if it is still the one shown (lease). */
-  const forcePushTag = async (name: string, remote: string | null) => {
-    let state;
-    try {
-      state = await api.tagRemoteState(repositoryPath, name, remote);
-    } catch (reason) {
-      pushToast(String(reason).replace(/^Error: /, ""), "error", 9000);
-      return;
+  const forcePushTag = (name: string, remote: string | null) => forcePushTagFlow(repositoryPath, name, remote, run);
+  /** The remote a moved tag would be updated on. */
+  const tagRemote = remotes.find((remote) => remote.name === "origin")?.name ?? remotes[0]?.name ?? null;
+  const moveTagTo = async (tag: TagRecord, revision: string | null) => {
+    let rev = revision;
+    if (!rev) {
+      rev = (await askText(`Move tag ${tag.name}`, "Commit, branch or tag to move it to", "", { message: `${tag.name} is on ${tag.target.slice(0, 8)} now. You can also drag the tag onto a commit in the graph.`, confirm: "Next" }))?.trim() ?? null;
+      if (!rev) return;
     }
-    const short = (id: string | null) => (id ? id.slice(0, 8) : "—");
-    if (!state.localId) { pushToast(`There is no local tag ${name}`, "error"); return; }
-    if (state.remoteId === state.localId) { pushToast(`${name} on ${state.remote} is already the same as yours`, "info"); return; }
-    if (!state.remoteId) {
-      await run(`Push tag ${name}`, () => api.tagAction(repositoryPath, "push", name, state.remote));
-      return;
-    }
-    const sameCommit = state.remoteCommit === state.localCommit;
-    const message = sameCommit
-      ? `${name} on ${state.remote} points at the same commit (${short(state.localCommit)}) but is a different tag object (message, signature or annotation). Replace it with yours?`
-      : `${name} on ${state.remote} points at ${short(state.remoteCommit)}; yours points at ${short(state.localCommit)}. Replace the remote tag? Anyone who already fetched it keeps the old one until they fetch tags with overwrite.`;
-    if (!(await askConfirm(`Force push tag ${name}`, message, { confirm: "Force push", danger: true }))) return;
-    await run(`Force push tag ${name}`, () => api.tagAction(repositoryPath, "force_push", name, state.remote, state.remoteId));
+    await moveTagFlow(repositoryPath, tag, { revision: rev, label: rev === "HEAD" ? "the checked-out commit (HEAD)" : rev }, run, tagRemote);
   };
 
   const tagsHeaderMenu = (event: ReactMouseEvent) => {
@@ -414,6 +402,8 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
   const tagMenu = (tag: TagRecord): MenuItem[] => [
     { id: "checkout", label: `Checkout ${tag.name} (detached)`, icon: "check", disabled: busy, onSelect: () => run(`Checkout ${tag.name}`, () => api.workflow(repositoryPath, { operation: "checkout_tag", args: [tag.name] })) },
     { id: "branch", label: "Create branch here", icon: "branch", disabled: busy, onSelect: () => createBranchAt(tag.target, tag.name) },
+    { id: "move-head", label: `Move ${tag.name} to HEAD…`, icon: "tag", disabled: busy, onSelect: () => moveTagTo(tag, "HEAD") },
+    { id: "move", label: `Move ${tag.name} to another commit…`, icon: "tag", disabled: busy, onSelect: () => moveTagTo(tag, null) },
     { kind: "separator", id: "s" },
     { id: "push", label: `Push ${tag.name} to ${remotes[0]?.name ?? "origin"}`, icon: "upload", disabled: busy || !remotes.length, onSelect: () => run(`Push tag ${tag.name}`, () => api.tagAction(repositoryPath, "push", tag.name, remotes[0]?.name ?? null)) },
     remotes.length > 1
@@ -771,7 +761,9 @@ export function GkLeftPanel({ repositoryPath, forks = [], refreshKey, busy, run,
             </div>
           )))}
           {section("tags", "TAGS", "tag", tags.length, [...tags].sort((a, b) => compareBy(sorts.tags, { name: a.name, time: time(a.date) }, { name: b.name, time: time(b.date) })).map((tag) => (
-            <div key={tag.name} className="gk-ref-row" role="treeitem" tabIndex={0} title={`${tag.name}${tag.message ? ` — ${tag.message}` : ""}`}
+            <div key={tag.name} className="gk-ref-row" role="treeitem" tabIndex={0} title={`${tag.name}${tag.message ? ` — ${tag.message}` : ""}\n\nDrag onto a commit in the graph to move the tag there`}
+              draggable={!busy}
+              onDragStart={(event) => { event.dataTransfer.setData(TAG_DRAG_TYPE, tag.name); event.dataTransfer.effectAllowed = "move"; }}
               onClick={() => onSelectRevision(tag.target)}
               onContextMenu={(event) => menu.open(event, tagMenu(tag), tag.name)}>
               <Icon name="tag" />

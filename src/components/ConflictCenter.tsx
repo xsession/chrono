@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, KeyboardEvent } from "react";
+import type { ChangeEvent, MouseEvent as ReactMouseEvent, Ref } from "react";
 import type {
   ConflictFileDetail,
+  ConflictHistory,
   ConflictFileSummary,
   ConflictResolutionRequest,
   ConflictStage,
@@ -15,13 +16,28 @@ import { parseConflictBlocks, replaceConflictBlock, type ConflictBlockChoice } f
 import { pushToast } from "../toastBus";
 import { Icon } from "./Icon";
 import { ConflictLinePicker } from "./ConflictLinePicker";
-import { baseMarks, resultOrigins, sideMarks, splitLines, type LineMark, type Origin } from "../mergeView";
+import { ContextMenu, type MenuItem } from "./ContextMenu";
+import { askConfirm } from "./DialogHost";
+import { baseMarks, conflictPlaces, emptyHistory, recordChange, resultOrigins, sideMarks, splitLines, stepHistory, type LineMark, type LineRange, type Origin } from "../mergeView";
 
 type Props = {
   repositoryPath: string;
   operation: RepositoryOperationKind | null;
+  /** Changes when the set of conflicted files does (a file resolved in a terminal or an editor). */
+  conflictKey?: string;
+  canContinue?: boolean;
+  onContinue?: () => Promise<unknown>;
   onRepositoryChanged: () => Promise<void>;
 };
+
+// Edits not staged yet, per file, kept while the app runs: looking at another
+// file (or another view) and coming back must not lose them. `from` is the
+// file as it was on disk; when that changed, the edits no longer apply.
+const drafts = new Map<string, { from: string; text: string }>();
+const draftKey = (repository: string, file: string) => `${repository}\0${file}`;
+const startText = (detail: ConflictFileDetail) => detail.workingText ?? detail.current?.text ?? detail.incoming?.text ?? "";
+const OPERATION_WORD: Record<string, string> = { merge: "merge", rebase: "rebase", cherryPick: "cherry-pick", revert: "revert" };
+const stored = (key: string, fallback: boolean) => { const value = localStorage.getItem(key); return value === null ? fallback : value === "1"; };
 
 const kindLabels: Record<ConflictFileSummary["kind"], string> = {
   content: "Both modified",
@@ -39,10 +55,10 @@ function formatSize(size: number): string {
 }
 
 /** One line with its changed characters highlighted. */
-function MarkedLine({ text, mark }: { text: string; mark: LineMark | undefined }) {
+function MarkedLine({ text, mark, focus }: { text: string; mark: LineMark | undefined; focus?: "in" | "gap" }) {
   const span = mark?.span;
   return (
-    <div className={`ux-merge-line is-${mark?.kind ?? "same"}${mark?.by ? ` by-${mark.by}` : ""}`}>
+    <div className={`ux-merge-line is-${mark?.kind ?? "same"}${mark?.by ? ` by-${mark.by}` : ""}${focus ? ` is-focus-${focus}` : ""}`}>
       {span ? <>{text.slice(0, span.from)}<mark>{text.slice(span.from, span.to)}</mark>{text.slice(span.to)}</> : text || " "}
     </div>
   );
@@ -65,7 +81,9 @@ const ORIGIN_LABEL: Record<Origin, string> = { base: "unchanged", current: "your
 type Side = "base" | "current" | "incoming";
 const SIDE_WORD: Record<Side, string> = { base: "common ancestor", current: "yours", incoming: "theirs" };
 
-function StagePreview({ side, label, refName, stage, marks, changed }: { side: Side; label: string; refName?: string | null; stage: ConflictStage | null; marks?: LineMark[]; changed?: number }) {
+/** `focus` is the conflict being worked on: its lines here, or the place it would be when this side has none. */
+function StagePreview({ side, label, refName, stage, marks, changed, focus, paneRef, onScroll }: { side: Side; label: string; refName?: string | null; stage: ConflictStage | null; marks?: LineMark[]; changed?: number; focus?: LineRange | null; paneRef?: Ref<HTMLPreElement>; onScroll?: () => void }) {
+  const focusOf = (index: number) => (!focus ? undefined : focus.to > focus.from ? (index >= focus.from && index < focus.to ? "in" as const : undefined) : index === focus.from ? "gap" as const : undefined);
   return (
     <section className={`ux-conflict-stage side-${side}`}>
       <header>
@@ -86,7 +104,7 @@ function StagePreview({ side, label, refName, stage, marks, changed }: { side: S
         <div className="ux-stage-special"><span>Too large for inline editing</span><code>{stage.oid.slice(0, 12)}</code><small>{formatSize(stage.size)}</small></div>
       )}
       {stage?.kind === "blob" && !stage.binary && !stage.truncated && (marks
-        ? <pre className="ux-merge-lines">{splitLines(stage.text).map((line, index) => <MarkedLine key={index} text={line} mark={marks[index]} />)}</pre>
+        ? <pre className="ux-merge-lines" ref={paneRef} onScroll={onScroll}>{splitLines(stage.text).map((line, index) => <MarkedLine key={index} text={line} mark={marks[index]} focus={focusOf(index)} />)}</pre>
         : <pre>{stage.text ?? ""}</pre>)}
     </section>
   );
@@ -183,8 +201,9 @@ function SubmoduleConflictView({ detail, info, plan, busy, onResolve, onFetch, o
   );
 }
 
-export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged }: Props) {
+export function ConflictCenter({ repositoryPath, operation, conflictKey, canContinue, onContinue, onRepositoryChanged }: Props) {
   const [conflicts, setConflicts] = useState<ConflictFileSummary[]>([]);
+  const [resolved, setResolved] = useState<string[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [detail, setDetail] = useState<ConflictFileDetail | null>(null);
   const [mergedText, setMergedText] = useState("");
@@ -192,6 +211,15 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [plan, setPlan] = useState<SolvedConflict[]>([]);
+  const [why, setWhy] = useState<ConflictHistory | null>(null);
+  const [whyOpen, setWhyOpen] = useState(() => stored("chrono.merge.why", false));
+  const [showSides, setShowSides] = useState(() => stored("chrono.merge.sides", true));
+  const [syncScroll, setSyncScroll] = useState(() => stored("chrono.merge.syncScroll", true));
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  // The file as it is on disk now, when that is no longer what the edits here started from.
+  const [onDisk, setOnDisk] = useState<ConflictFileDetail | null>(null);
+  const [reload, setReload] = useState(0);
+  const remember = (key: string, value: boolean, set: (value: boolean) => void) => { set(value); localStorage.setItem(key, value ? "1" : "0"); };
 
   const loadConflicts = useCallback(async (preferred?: string | null) => {
     setLoading(true);
@@ -199,6 +227,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     try {
       const next = await api.conflicts(repositoryPath);
       setConflicts(next);
+      void api.resolvedConflicts(repositoryPath).then(setResolved).catch(() => setResolved([]));
       // Comes later: with nested submodules it takes a moment to work out.
       if (next.length) void api.conflictPlan(repositoryPath).then(setPlan).catch(() => setPlan([])); else setPlan([]);
       setSelectedPath((current) => {
@@ -216,7 +245,25 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     }
   }, [repositoryPath]);
 
-  useEffect(() => { void loadConflicts(); }, [loadConflicts]);
+  // Also when a file was resolved somewhere else (a terminal, an editor).
+  useEffect(() => { void loadConflicts(); }, [loadConflicts, conflictKey]);
+
+  const history = useRef(emptyHistory());
+  // The conflict being worked on, and a counter that asks the panes to show it.
+  const [active, setActive] = useState(0);
+  const [jump, setJump] = useState(0);
+  const showFile = (next: ConflictFileDetail) => {
+    const key = draftKey(repositoryPath, next.path);
+    const from = startText(next);
+    const draft = drafts.get(key);
+    if (draft && draft.from !== from) drafts.delete(key);
+    setDetail(next);
+    setOnDisk(null);
+    setMergedText(draft && draft.from === from ? draft.text : from);
+    history.current = emptyHistory();
+    setActive(0);
+    setJump((value) => value + 1);
+  };
 
   useEffect(() => {
     if (!selectedPath) { setDetail(null); return; }
@@ -224,24 +271,52 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     setLoading(true);
     setError(null);
     api.conflictDetail(repositoryPath, selectedPath)
-      .then((next) => {
-        if (cancelled) return;
-        setDetail(next);
-        setMergedText(next.workingText ?? next.current?.text ?? next.incoming?.text ?? "");
-      })
+      .then((next) => { if (!cancelled) showFile(next); })
       .catch((reason) => { if (!cancelled) setError(String(reason)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
+  }, [repositoryPath, selectedPath, reload]);
+
+  useEffect(() => {
+    setWhy(null);
+    if (!selectedPath) return;
+    let cancelled = false;
+    api.conflictHistory(repositoryPath, selectedPath).then((next) => { if (!cancelled) setWhy(next); }).catch(() => undefined);
+    return () => { cancelled = true; };
   }, [repositoryPath, selectedPath]);
+
+  const dirty = detail !== null && mergedText !== startText(detail);
+  useEffect(() => {
+    if (!detail) return;
+    const key = draftKey(repositoryPath, detail.path);
+    if (mergedText !== startText(detail)) drafts.set(key, { from: startText(detail), text: mergedText }); else drafts.delete(key);
+  }, [detail, mergedText, repositoryPath]);
+
+  // Coming back from an editor: show what the file is now. Edits made here are
+  // never replaced without asking.
+  useEffect(() => {
+    const check = () => {
+      if (!detail || pending) return;
+      const file = detail.path;
+      api.conflictDetail(repositoryPath, file).then((next) => {
+        if (next.path !== file || startText(next) === startText(detail)) return;
+        if (drafts.has(draftKey(repositoryPath, file))) setOnDisk(next); else showFile(next);
+      }).catch(() => undefined);
+    };
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  });
 
   const markerBlocks = useMemo(() => parseConflictBlocks(mergedText), [mergedText]);
   const backdropRef = useRef<HTMLPreElement>(null);
-  // The conflict whose lines are being picked one by one. Once it is resolved
-  // the next one takes its place in the list, so the picker moves on to it.
-  const [picking, setPicking] = useState<number | null>(null);
-  useEffect(() => setPicking(null), [repositoryPath, selectedPath]);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLPreElement>(null);
+  // Picking single lines of the conflict being worked on. Once it is resolved
+  // the next one takes its place, so the picker moves on to it.
+  const [picking, setPicking] = useState(false);
+  useEffect(() => setPicking(false), [repositoryPath, selectedPath]);
   const [resultView, setResultView] = useState<"edit" | "preview">(() => (localStorage.getItem("chrono.merge.view") === "preview" ? "preview" : "edit"));
-  const chooseResultView = (view: "edit" | "preview") => { setResultView(view); localStorage.setItem("chrono.merge.view", view); };
+  const chooseResultView = (view: "edit" | "preview") => { setResultView(view); localStorage.setItem("chrono.merge.view", view); setJump((value) => value + 1); };
   // What each side changed against the base (issue #20).
   const sides = useMemo(() => {
     const text = (stage: ConflictStage | null) => (stage?.kind === "blob" && !stage.binary && !stage.truncated ? splitLines(stage.text) : null);
@@ -268,22 +343,101 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     for (const origin of origins ?? []) if (origin !== "marker") counts.set(origin, (counts.get(origin) ?? 0) + 1);
     return counts;
   }, [origins]);
+  // Each conflict's lines in the result and in the three versions.
+  const places = useMemo(() => (sides && markerBlocks.length ? conflictPlaces(sides.base, sides.current, sides.incoming, resultLines) : []), [sides, resultLines, markerBlocks.length]);
   const selectedSummary = conflicts.find((item) => item.path === selectedPath) ?? null;
   const textEditable = Boolean(detail)
     && !detail!.workingBinary
     && !detail!.workingTruncated
     && [detail!.base, detail!.current, detail!.incoming].filter(Boolean).every((stage) => stage!.kind === "blob" && !stage!.binary && !stage!.truncated);
+  const selectedCanEdit = textEditable && detail !== null;
+  const activeIndex = selectedCanEdit && markerBlocks.length ? Math.min(active, markerBlocks.length - 1) : -1;
+  const place = activeIndex >= 0 ? places[activeIndex] ?? null : null;
+  const pickIndex = picking && activeIndex >= 0 ? activeIndex : null;
 
+  const changeText = (next: string, typing = false) => {
+    if (next === mergedText) return;
+    recordChange(history.current, mergedText, typing, Date.now());
+    setMergedText(next);
+  };
+  const step = (direction: "undo" | "redo") => {
+    const text = stepHistory(history.current, mergedText, direction);
+    if (text === null) return;
+    setMergedText(text);
+    setJump((value) => value + 1);
+  };
   const applyBlock = (index: number, choice: ConflictBlockChoice | { text: string }) => {
-    setMergedText((current) => replaceConflictBlock(current, index, choice));
+    changeText(replaceConflictBlock(mergedText, index, choice));
+    setJump((value) => value + 1);
+  };
+  const applyRest = (choice: ConflictBlockChoice) => {
+    let text = mergedText;
+    for (let guard = parseConflictBlocks(text).length; guard > 0 && parseConflictBlocks(text).length; guard--) text = replaceConflictBlock(text, 0, choice);
+    changeText(text);
+  };
+  const go = (offset: number) => {
+    if (!markerBlocks.length) return;
+    setActive((Math.max(activeIndex, 0) + offset + markerBlocks.length) % markerBlocks.length);
+    setJump((value) => value + 1);
+  };
+
+  // The three versions scroll together, so the same code stays side by side.
+  const panes = useRef<Record<Side, HTMLPreElement | null>>({ base: null, current: null, incoming: null });
+  const scrolled = useRef(new WeakMap<HTMLElement, { top: number; left: number }>());
+  const noteScroll = (pane: HTMLElement) => scrolled.current.set(pane, { top: pane.scrollTop, left: pane.scrollLeft });
+  const paneScrolled = (side: Side) => {
+    const source = panes.current[side];
+    if (!source) return;
+    const before = scrolled.current.get(source) ?? { top: 0, left: 0 };
+    const down = source.scrollTop - before.top;
+    const right = source.scrollLeft - before.left;
+    noteScroll(source);
+    if (!syncScroll || (!down && !right)) return;
+    for (const other of Object.values(panes.current)) {
+      if (!other || other === source) continue;
+      other.scrollTop += down;
+      other.scrollLeft += right;
+      noteScroll(other);
+    }
+  };
+  // Puts line `index` of a pane a few lines below its top edge.
+  const showLine = (pane: HTMLElement | null, index: number) => {
+    const line = pane?.children[Math.min(Math.max(index, 0), (pane?.children.length ?? 1) - 1)] as HTMLElement | undefined;
+    if (!pane || !line) return;
+    const box = line.getBoundingClientRect();
+    pane.scrollTop = Math.max(0, pane.scrollTop + box.top - pane.getBoundingClientRect().top - 3 * (box.height || 16));
+    noteScroll(pane);
+  };
+  useEffect(() => {
+    if (!place) return;
+    showLine(panes.current.base, place.base.from);
+    showLine(panes.current.current, place.current.from);
+    showLine(panes.current.incoming, place.incoming.from);
+  }, [jump, activeIndex, showSides]);
+  useEffect(() => {
+    if (!place) return;
+    const editor = textareaRef.current;
+    if (editor) {
+      const height = Number.parseFloat(getComputedStyle(editor).lineHeight) || 15;
+      editor.scrollTop = Math.max(0, (place.result.from - 3) * height);
+    }
+    showLine(previewRef.current, place.result.from);
+  }, [jump]);
+  // The conflict the caret is in becomes the one being worked on.
+  const followCaret = () => {
+    const at = textareaRef.current?.selectionStart;
+    if (at === undefined) return;
+    const index = markerBlocks.findIndex((block) => at >= block.start && at <= block.end);
+    if (index >= 0 && index !== activeIndex) setActive(index);
   };
 
   const resolve = async (request: ConflictResolutionRequest, label: string, checkoutSubmodule = false) => {
-    if (!selectedPath || pending) return;
+    if (pending) return;
     setPending(label);
     setError(null);
     try {
       const result = await api.resolveConflict(repositoryPath, request);
+      drafts.delete(draftKey(repositoryPath, request.file));
       if (checkoutSubmodule) {
         const [outcome] = await api.submoduleBulk(repositoryPath, "update", [request.file]);
         if (outcome && outcome.status === "failed") setError(`Recorded, but the submodule was not checked out: ${outcome.message}`);
@@ -295,6 +449,37 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     } finally {
       setPending(null);
     }
+  };
+  const save = () => {
+    if (!detail || !selectedCanEdit || markerBlocks.length || pending) return;
+    void resolve({ file: detail.path, strategy: "merged", content: mergedText }, "merged");
+  };
+
+  /** Brings a conflict back with Git's markers: a resolved file, or this one from the start. */
+  const reopen = async (file: string) => {
+    if (pending) return;
+    if (drafts.has(draftKey(repositoryPath, file)) && !(await askConfirm("Start over", `Your edits to ${file} that are not staged yet will be thrown away, and the file gets Git's conflict markers back.`, { confirm: "Start over", danger: true }))) return;
+    setPending("reopen");
+    setError(null);
+    try {
+      await api.reopenConflict(repositoryPath, file);
+      drafts.delete(draftKey(repositoryPath, file));
+      await loadConflicts(file);
+      setReload((value) => value + 1);
+      await onRepositoryChanged();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setPending(null);
+    }
+  };
+  /** One whole side for a file. It can be taken back from the Resolved list. */
+  const takeSide = async (file: string, side: "current" | "incoming") => {
+    if (pending) return;
+    const word = side === "current" ? "yours" : "theirs";
+    if (drafts.has(draftKey(repositoryPath, file)) && !(await askConfirm(`Use ${word} for the whole file`, `Your edits to ${file} that are not staged yet will be thrown away.`, { confirm: `Use ${word}`, danger: true }))) return;
+    await resolve({ file, strategy: side }, side);
+    pushToast(`${file}: ${word} staged for the whole file`, "success", 9000, { label: "Reopen", run: () => void reopen(file) });
   };
 
   const solvable = plan.filter((item) => item.solved && conflicts.some((conflict) => conflict.path === item.path));
@@ -331,8 +516,6 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     }
   };
 
-  const selectedCanEdit = textEditable && detail !== null;
-  const pickIndex = picking !== null && selectedCanEdit && markerBlocks.length ? Math.min(picking, markerBlocks.length - 1) : null;
   const hasCurrent = Boolean(detail?.current);
   const hasIncoming = Boolean(detail?.incoming);
   const fetchSubmodule = async () => {
@@ -350,6 +533,59 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
     }
   };
 
+  // Keys for the whole center: moving between conflicts and choosing a side
+  // work wherever the focus is, except in another text field or a dialog.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!selectedCanEdit || !detail || detail.submodule || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (target && target !== textareaRef.current && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
+      if (document.querySelector("[aria-modal=true]")) return;
+      const command = event.ctrlKey || event.metaKey;
+      const done = () => { event.preventDefault(); event.stopPropagation(); };
+      if (command && event.key === "Enter") { if (!picking) { done(); save(); } return; }
+      if (command && !event.altKey && event.key.toLowerCase() === "z") { done(); step(event.shiftKey ? "redo" : "undo"); return; }
+      if (command && !event.altKey && event.key.toLowerCase() === "y") { done(); step("redo"); return; }
+      if (event.key === "F8") { done(); go(event.shiftKey ? -1 : 1); return; }
+      if (!event.altKey || command) return;
+      if (event.key === "ArrowDown") { done(); go(1); }
+      else if (event.key === "ArrowUp") { done(); go(-1); }
+      else if (activeIndex >= 0 && !picking && ["1", "2", "3"].includes(event.key)) { done(); applyBlock(activeIndex, event.key === "1" ? "current" : event.key === "2" ? "incoming" : "bothCurrent"); }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
+  const total = conflicts.length + resolved.length;
+  const fileMenu = (event: ReactMouseEvent, file: string, isResolved: boolean) => {
+    event.preventDefault();
+    const summary = conflicts.find((item) => item.path === file);
+    setMenu({ x: event.clientX, y: event.clientY, items: isResolved ? [
+      { id: "reopen", label: "Reopen the conflict", icon: "refresh", onSelect: () => reopen(file) },
+      { kind: "separator", id: "s1" },
+      { id: "copy", label: "Copy path", onSelect: () => void navigator.clipboard?.writeText(file) },
+    ] : [
+      { id: "current", label: summary?.hasCurrent === false ? "Accept the deletion (yours)" : "Use yours for the whole file", onSelect: () => takeSide(file, "current") },
+      { id: "incoming", label: summary?.hasIncoming === false ? "Accept the deletion (theirs)" : "Use theirs for the whole file", onSelect: () => takeSide(file, "incoming") },
+      { kind: "separator", id: "s1" },
+      { id: "restart", label: "Start over with Git's markers", icon: "refresh", onSelect: () => reopen(file) },
+      { id: "copy", label: "Copy path", onSelect: () => void navigator.clipboard?.writeText(file) },
+    ] });
+  };
+  const resolvedList = resolved.length > 0 && (
+    <div className="ux-conflict-resolved" aria-label="Resolved files">
+      <header>Resolved <b>{resolved.length}</b></header>
+      {resolved.map((file) => (
+        <div key={file} title={file} onContextMenu={(event) => fileMenu(event, file, true)}>
+          <Icon name="check" />
+          <span><strong>{file.split(/[\\/]/).pop()}</strong><small>{file}</small></span>
+          <button type="button" disabled={pending !== null} title="Brings the conflict back with Git's markers, to resolve it again" onClick={() => void reopen(file)}>Reopen</button>
+        </div>
+      ))}
+    </div>
+  );
+  const contextMenu = menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} ariaLabel="Conflict file" />;
+
   if (error && !conflicts.length && !loading) {
     return (
       <div className="ux-conflict-center ux-conflicts-done is-error">
@@ -361,41 +597,65 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
   }
 
   if (!conflicts.length && !loading) {
+    const word = operation ? OPERATION_WORD[operation] ?? "operation" : null;
     return (
       <div className="ux-conflict-center ux-conflicts-done">
         <Icon name="check" />
         <h2>All conflicts resolved</h2>
-        <p>The index no longer contains unmerged entries. {operation ? "Use Continue in the operation banner to resume Git." : "You can return to Changes or History."}</p>
+        <p>{word ? `Nothing is left in conflict. Look over the result in Changes if you like, then continue the ${word}.` : "The index no longer contains unmerged entries. You can return to Changes or History."}</p>
+        {word && onContinue && <button type="button" className="ux-primary-button" disabled={pending !== null || canContinue === false} onClick={() => { setPending("continue"); void onContinue().finally(() => setPending(null)); }}>{pending === "continue" ? "Continuing…" : `Continue the ${word}`}</button>}
+        {resolvedList}
+        {contextMenu}
       </div>
     );
   }
 
+  const sideSize = (text: string) => { const count = splitLines(text).length; return `${count} line${count === 1 ? "" : "s"}`; };
+  const whyCount = (count: number) => `${count} commit${count === 1 ? "" : "s"}`;
+  const whyList = (side: "current" | "incoming", commits: ConflictHistory["current"], count: number) => (
+    <section className={`side-${side}`}>
+      <header><i className="ux-side-dot" />{side === "current" ? detail?.labels.current : detail?.labels.incoming} <em className="ux-side-word">{SIDE_WORD[side]}</em><b>{count}</b></header>
+      {commits.length ? (
+        <ol>
+          {commits.map((commit) => <li key={commit.oid} title={`${commit.oid}\n${commit.subject}`}><code>{commit.oid.slice(0, 8)}</code><span>{commit.subject}</span><small>{commit.author} · {shortDate(commit.date)}</small></li>)}
+          {count > commits.length && <li className="ux-sm-more">… and {count - commits.length} more</li>}
+        </ol>
+      ) : <p>No commit on this side changed the file.</p>}
+    </section>
+  );
+
   return (
     <div className="ux-conflict-center">
-      <aside className="ux-conflict-files" aria-label="Unresolved files">
+      <aside className="ux-conflict-files" aria-label="Conflicted files">
         <header>
-          <div><span className="ux-eyebrow">Conflict Center</span><strong>{conflicts.length} unresolved</strong></div>
+          <div><span className="ux-eyebrow">Conflict Center</span><strong>{resolved.length ? `${resolved.length} of ${total} resolved` : `${conflicts.length} unresolved`}</strong></div>
           <button className="ux-icon-button" onClick={() => void loadConflicts(selectedPath)} title="Refresh conflicts" aria-label="Refresh conflicts"><Icon name="refresh" /></button>
+          {total > 0 && <i className="ux-conflict-progress" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={resolved.length} aria-label="Files resolved"><b style={{ width: `${(resolved.length / total) * 100}%` }} /></i>}
         </header>
-        {solvable.length > 0 && (
-          <div className="ux-conflict-solve">
-            <button type="button" className="ux-primary-button compact" disabled={pending !== null} title={solvable.map((item) => `${item.path}: ${item.reason}`).join("\n")} onClick={() => void solve(solvable.map((item) => item.path))}>{pending === "solve" ? "Solving…" : `Solve ${solvable.length} for me`}</button>
-            <small>Only conflicts with one answer that keeps both sides' work.</small>
+        <div className="ux-conflict-file-scroll">
+          {solvable.length > 0 && (
+            <div className="ux-conflict-solve">
+              <button type="button" className="ux-primary-button compact" disabled={pending !== null} title={solvable.map((item) => `${item.path}: ${item.reason}`).join("\n")} onClick={() => void solve(solvable.map((item) => item.path))}>{pending === "solve" ? "Solving…" : `Solve ${solvable.length} for me`}</button>
+              <small>Only conflicts with one answer that keeps both sides' work.</small>
+            </div>
+          )}
+          <div className="ux-conflict-file-list">
+            {conflicts.map((conflict) => (
+              <button
+                key={conflict.path}
+                className={conflict.path === selectedPath ? "is-active" : ""}
+                onClick={() => setSelectedPath(conflict.path)}
+                onContextMenu={(event) => fileMenu(event, conflict.path, false)}
+                title={`${conflict.path}\nRight-click for more`}
+              >
+                <Icon name={conflict.special ? "submodule" : conflict.binary ? "file" : "warning"} />
+                <span><strong>{conflict.path.split(/[\\/]/).pop()}</strong><small>{conflict.path}</small></span>
+                {(conflict.path === detail?.path ? dirty : drafts.has(draftKey(repositoryPath, conflict.path))) && <i className="ux-conflict-edited" title="Has edits that are not staged yet. They are kept while Chrono runs." />}
+                <em>{conflict.special ? "Special" : conflict.binary ? "Binary" : kindLabels[conflict.kind]}</em>
+              </button>
+            ))}
           </div>
-        )}
-        <div className="ux-conflict-file-list">
-          {conflicts.map((conflict) => (
-            <button
-              key={conflict.path}
-              className={conflict.path === selectedPath ? "is-active" : ""}
-              onClick={() => setSelectedPath(conflict.path)}
-              title={conflict.path}
-            >
-              <Icon name={conflict.special ? "submodule" : conflict.binary ? "file" : "warning"} />
-              <span><strong>{conflict.path.split(/[\\/]/).pop()}</strong><small>{conflict.path}</small></span>
-              <em>{conflict.special ? "Special" : conflict.binary ? "Binary" : kindLabels[conflict.kind]}</em>
-            </button>
-          ))}
+          {resolvedList}
         </div>
       </aside>
 
@@ -407,19 +667,26 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
             {selectedSummary && <small>{kindLabels[selectedSummary.kind]}{selectedSummary.tooLarge ? " · large file" : ""}</small>}
           </div>
           <div className="ux-conflict-toolbar-actions">
+            {detail && !detail.submodule && sides && (
+              <>
+                <button type="button" className="ux-button" aria-pressed={showSides} title="Show or hide the three versions above the result" onClick={() => remember("chrono.merge.sides", !showSides, setShowSides)}>{showSides ? "Hide versions" : "Show versions"}</button>
+                {showSides && <button type="button" className="ux-button" aria-pressed={syncScroll} title="Scroll the three versions together" onClick={() => remember("chrono.merge.syncScroll", !syncScroll, setSyncScroll)}>Scroll together{syncScroll ? " ✓" : ""}</button>}
+              </>
+            )}
+            <span className="ux-conflict-whole">Whole file</span>
             <button
               className="ux-button side-current"
               disabled={!detail || pending !== null}
-              title={detail?.labels.currentRef ?? undefined}
-              onClick={() => void resolve({ file: detail!.path, strategy: "current" }, hasCurrent ? "current" : "delete-current")}
+              title={`${hasCurrent ? "Takes this side for the whole file and stages it" : "Stages the deletion"}${detail?.labels.currentRef ? `\n${detail.labels.currentRef}` : ""}\nIt can be taken back: Reopen in the Resolved list.`}
+              onClick={() => void takeSide(detail!.path, "current")}
             >
               <i className="ux-side-dot" />{hasCurrent ? `Use ${detail?.labels.current || "current"}` : `Accept deletion (${detail?.labels.current || "current"})`}
             </button>
             <button
               className="ux-button side-incoming"
               disabled={!detail || pending !== null}
-              title={detail?.labels.incomingRef ?? undefined}
-              onClick={() => void resolve({ file: detail!.path, strategy: "incoming" }, hasIncoming ? "incoming" : "delete-incoming")}
+              title={`${hasIncoming ? "Takes this side for the whole file and stages it" : "Stages the deletion"}${detail?.labels.incomingRef ? `\n${detail.labels.incomingRef}` : ""}\nIt can be taken back: Reopen in the Resolved list.`}
+              onClick={() => void takeSide(detail!.path, "incoming")}
             >
               <i className="ux-side-dot" />{hasIncoming ? `Use ${detail?.labels.incoming || "incoming"}` : `Accept deletion (${detail?.labels.incoming || "incoming"})`}
             </button>
@@ -427,9 +694,28 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
         </header>
 
         {error && <div className="ux-inline-error" role="alert"><Icon name="warning" /><span>{error}</span></div>}
+        {onDisk && detail && onDisk.path === detail.path && (
+          <div className="ux-conflict-notice" role="status">
+            <Icon name="warning" /><span>{detail.path} was changed outside Chrono. Your edits here started from the older text.</span>
+            <button type="button" className="ux-button" onClick={() => { drafts.delete(draftKey(repositoryPath, onDisk.path)); showFile(onDisk); }}>Load the file from disk</button>
+            <button type="button" className="ux-button" onClick={() => setOnDisk(null)}>Keep my edits</button>
+          </div>
+        )}
 
         {detail ? (
           <>
+            {why && !detail.submodule && (why.currentCount > 0 || why.incomingCount > 0) && (
+              <div className={`ux-conflict-why${whyOpen ? " is-open" : ""}`}>
+                <button type="button" aria-expanded={whyOpen} onClick={() => remember("chrono.merge.why", !whyOpen, setWhyOpen)} title="The commits of each side that changed this file">
+                  <Icon name={whyOpen ? "chevronDown" : "chevronRight"} />
+                  <span>Why it conflicts:</span>
+                  <b className="side-current"><i className="ux-side-dot" />{whyCount(why.currentCount)} on yours</b>
+                  <b className="side-incoming"><i className="ux-side-dot" />{whyCount(why.incomingCount)} on theirs</b>
+                  {!whyOpen && <small>{[why.current[0], why.incoming[0]].filter(Boolean).map((commit) => commit.subject).join(" · ")}</small>}
+                </button>
+                {whyOpen && <div>{whyList("current", why.current, why.currentCount)}{whyList("incoming", why.incoming, why.incomingCount)}</div>}
+              </div>
+            )}
             {detail.submodule ? (
               <SubmoduleConflictView
                 detail={detail}
@@ -441,11 +727,11 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                 onSolve={() => void solve([detail.path])}
                 onStartMerge={() => void startMerge(detail.path)}
               />
-            ) : (
+            ) : (showSides || !selectedCanEdit) && (
               <div className="ux-conflict-stages">
-                <StagePreview side="base" label={detail.labels.base} stage={detail.base} marks={sides?.baseMarks} />
-                <StagePreview side="current" label={detail.labels.current} refName={detail.labels.currentRef} stage={detail.current} marks={sides?.currentMarks} changed={sides?.currentChanged} />
-                <StagePreview side="incoming" label={detail.labels.incoming} refName={detail.labels.incomingRef} stage={detail.incoming} marks={sides?.incomingMarks} changed={sides?.incomingChanged} />
+                <StagePreview side="base" label={detail.labels.base} stage={detail.base} marks={sides?.baseMarks} focus={place?.base} paneRef={(element) => { panes.current.base = element; }} onScroll={() => paneScrolled("base")} />
+                <StagePreview side="current" label={detail.labels.current} refName={detail.labels.currentRef} stage={detail.current} marks={sides?.currentMarks} changed={sides?.currentChanged} focus={place?.current} paneRef={(element) => { panes.current.current = element; }} onScroll={() => paneScrolled("current")} />
+                <StagePreview side="incoming" label={detail.labels.incoming} refName={detail.labels.incomingRef} stage={detail.incoming} marks={sides?.incomingMarks} changed={sides?.incomingChanged} focus={place?.incoming} paneRef={(element) => { panes.current.incoming = element; }} onScroll={() => paneScrolled("incoming")} />
               </div>
             )}
 
@@ -453,22 +739,29 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
               <header>
                 <div>
                   <strong>Merged result</strong>
-                  <span>{selectedCanEdit ? markerBlocks.length ? `${markerBlocks.length} unresolved block${markerBlocks.length === 1 ? "" : "s"}` : "Ready to stage" : "Side selection only for this conflict type"}</span>
+                  <span>{selectedCanEdit ? markerBlocks.length ? `${markerBlocks.length} conflict${markerBlocks.length === 1 ? "" : "s"} left${dirty ? " · edited, not staged" : ""}` : "No conflict left: ready to stage" : "Side selection only for this conflict type"}</span>
                 </div>
                 <div>
+                  {selectedCanEdit && (
+                    <>
+                      <button type="button" className="ux-icon-button" disabled={!history.current.past.length} title="Undo (Ctrl+Z)" aria-label="Undo" onClick={() => step("undo")}><Icon name="undo" /></button>
+                      <button type="button" className="ux-icon-button" disabled={!history.current.future.length} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" onClick={() => step("redo")}><Icon name="redo" /></button>
+                    </>
+                  )}
                   {selectedCanEdit && sides && (
                     <span className="gk-seg ux-merge-view-toggle" role="tablist" aria-label="Merged result view">
                       <button type="button" role="tab" aria-selected={resultView === "edit"} className={resultView === "edit" ? "is-active" : ""} onClick={() => chooseResultView("edit")}>Edit</button>
                       <button type="button" role="tab" aria-selected={resultView === "preview"} className={resultView === "preview" ? "is-active" : ""} onClick={() => chooseResultView("preview")} title="Every line of the result, coloured by where it comes from">Preview</button>
                     </span>
                   )}
-                  {selectedCanEdit && <button className="ux-button" disabled={pending !== null} onClick={() => setMergedText(detail.workingText ?? detail.current?.text ?? detail.incoming?.text ?? "")}>Reset working copy</button>}
+                  {selectedCanEdit && <button className="ux-button" disabled={pending !== null || !dirty} title="Back to the file as it is on disk. Undo brings the edits back." onClick={() => changeText(startText(detail))}>Discard edits</button>}
+                  {selectedCanEdit && <button className="ux-button" disabled={pending !== null} title="Throws the resolution of this file away and gets Git's conflict markers back" onClick={() => void reopen(detail.path)}>Start over</button>}
                   {selectedCanEdit && (
                     <button
                       className="ux-primary-button compact"
                       disabled={pending !== null || markerBlocks.length > 0}
-                      title={markerBlocks.length ? "Resolve all conflict blocks before staging" : "Write this result and stage the file"}
-                      onClick={() => void resolve({ file: detail.path, strategy: "merged", content: mergedText }, "merged")}
+                      title={markerBlocks.length ? "Resolve every conflict before staging" : "Write this result and stage the file (Ctrl+Enter)"}
+                      onClick={save}
                     >
                       {pending === "merged" ? "Saving…" : "Save, stage & next"}
                     </button>
@@ -476,18 +769,27 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                 </div>
               </header>
 
-              {selectedCanEdit && markerBlocks.length > 0 && (
-                <div className="ux-conflict-block-list" aria-label="Conflict blocks">
-                  {markerBlocks.map((_, index) => (
-                    <div key={`${detail.path}-block-${index}`} className={pickIndex === index ? "is-picking" : undefined}>
-                      <strong>Conflict {index + 1}</strong>
-                      <button className="side-current" onClick={() => applyBlock(index, "current")}><i className="ux-side-dot" />Use {detail.labels.current}</button>
-                      <button className="side-incoming" onClick={() => applyBlock(index, "incoming")}><i className="ux-side-dot" />Use {detail.labels.incoming}</button>
-                      <button onClick={() => applyBlock(index, "bothCurrent")}>Both · current first</button>
-                      <button onClick={() => applyBlock(index, "bothIncoming")}>Both · incoming first</button>
-                      <button aria-pressed={pickIndex === index} title="Choose single lines from either side" onClick={() => setPicking(pickIndex === index ? null : index)}>Pick lines…</button>
-                    </div>
-                  ))}
+              {selectedCanEdit && activeIndex >= 0 && (
+                <div className={`ux-conflict-bar${pickIndex !== null ? " is-picking" : ""}`} aria-label="The conflict being worked on">
+                  <span className="ux-conflict-nav">
+                    <button type="button" disabled={markerBlocks.length < 2} title="Previous conflict (Alt+↑ or Shift+F8)" aria-label="Previous conflict" className="is-up" onClick={() => go(-1)}><Icon name="chevronDown" /></button>
+                    <strong aria-live="polite">Conflict {activeIndex + 1} of {markerBlocks.length}</strong>
+                    <button type="button" disabled={markerBlocks.length < 2} title="Next conflict (Alt+↓ or F8)" aria-label="Next conflict" onClick={() => go(1)}><Icon name="chevronDown" /></button>
+                  </span>
+                  {place && <button type="button" className="ux-conflict-where" title="Show this conflict in all panes" onClick={() => setJump((value) => value + 1)}>line {place.result.from + 1}</button>}
+                  <button className="side-current" title={`Keep ${sideSize(markerBlocks[activeIndex].current)} of yours here (Alt+1)`} onClick={() => applyBlock(activeIndex, "current")}><i className="ux-side-dot" />Use {detail.labels.current} <small>{sideSize(markerBlocks[activeIndex].current)}</small></button>
+                  <button className="side-incoming" title={`Keep ${sideSize(markerBlocks[activeIndex].incoming)} of theirs here (Alt+2)`} onClick={() => applyBlock(activeIndex, "incoming")}><i className="ux-side-dot" />Use {detail.labels.incoming} <small>{sideSize(markerBlocks[activeIndex].incoming)}</small></button>
+                  <button title="Keep both, yours first (Alt+3)" onClick={() => applyBlock(activeIndex, "bothCurrent")}>Both · yours first</button>
+                  <button title="Keep both, theirs first" onClick={() => applyBlock(activeIndex, "bothIncoming")}>Both · theirs first</button>
+                  <button aria-pressed={pickIndex !== null} title="Choose single lines from either side" onClick={() => setPicking(!picking)}>Pick lines…</button>
+                  {markerBlocks.length > 1 && (
+                    <span className="ux-conflict-rest">
+                      All {markerBlocks.length}:
+                      <button className="side-current" title="Take yours in every conflict left in this file. Undo brings them back." onClick={() => applyRest("current")}><i className="ux-side-dot" />yours</button>
+                      <button className="side-incoming" title="Take theirs in every conflict left in this file. Undo brings them back." onClick={() => applyRest("incoming")}><i className="ux-side-dot" />theirs</button>
+                    </span>
+                  )}
+                  <small className="ux-conflict-keys" title="Alt+↑ / Alt+↓ or F8: previous / next conflict&#10;Alt+1: yours · Alt+2: theirs · Alt+3: both&#10;Ctrl+Z: undo · Ctrl+Shift+Z: redo&#10;Ctrl+Enter: save, stage and go to the next file">Alt+↑↓ · Alt+1 2 3 · Ctrl+Z · Ctrl+Enter</small>
                 </div>
               )}
 
@@ -498,8 +800,8 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                   current={markerBlocks[pickIndex].current}
                   incoming={markerBlocks[pickIndex].incoming}
                   labels={detail.labels}
-                  onApply={(text) => { applyBlock(pickIndex, { text }); setPicking(markerBlocks.length > 1 ? pickIndex : null); }}
-                  onClose={() => setPicking(null)}
+                  onApply={(text) => { applyBlock(pickIndex, { text }); setPicking(markerBlocks.length > 1); }}
+                  onClose={() => setPicking(false)}
                 />
               )}
               {pickIndex === null && selectedCanEdit && resultView === "preview" && origins && (
@@ -509,9 +811,9 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
                       <span key={origin} className={`is-${origin}`}><i />{origin === "current" ? detail.labels.current || "yours" : origin === "incoming" ? detail.labels.incoming || "theirs" : ORIGIN_LABEL[origin]} <b>{originCounts.get(origin) ?? 0}</b></span>
                     ))}
                   </div>
-                  <pre className="ux-merge-lines ux-merge-result-lines">
+                  <pre className="ux-merge-lines ux-merge-result-lines" ref={previewRef}>
                     {resultLines.map((line, index) => (
-                      <div key={index} className={`ux-merge-line origin-${origins[index]}`} title={ORIGIN_LABEL[origins[index]]}>
+                      <div key={index} className={`ux-merge-line origin-${origins[index]}${place && index >= place.result.from && index < place.result.to ? " is-focus-in" : ""}`} title={ORIGIN_LABEL[origins[index]]}>
                         <span className="ux-merge-no">{index + 1}</span>{line || " "}
                       </div>
                     ))}
@@ -521,20 +823,17 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
               {pickIndex !== null || (selectedCanEdit && resultView === "preview" && origins) ? null : selectedCanEdit ? (
                 <div className="ux-merge-editor">
                 <pre className="ux-merge-backdrop" aria-hidden="true" ref={backdropRef}>
-                  {resultLines.map((line, index) => { const region = regions[index]; return <div key={index} className={region ? (region === "marker" ? "is-marker" : `side-${region}`) : undefined}>{line || " "}</div>; })}
+                  {resultLines.map((line, index) => { const region = regions[index]; const focused = place && index >= place.result.from && index < place.result.to; return <div key={index} className={`${region ? (region === "marker" ? "is-marker" : `side-${region}`) : ""}${focused ? " is-focus" : ""}` || undefined}><i>{index + 1}</i>{line || " "}</div>; })}
                 </pre>
                 <textarea
+                  ref={textareaRef}
                   onScroll={(event) => { if (backdropRef.current) { backdropRef.current.scrollTop = event.currentTarget.scrollTop; backdropRef.current.scrollLeft = event.currentTarget.scrollLeft; } }}
                   aria-label={`Merged result for ${detail.path}`}
                   value={mergedText}
                   spellCheck={false}
-                  onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setMergedText(event.target.value)}
-                  onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-                    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && markerBlocks.length === 0 && pending === null) {
-                      event.preventDefault();
-                      void resolve({ file: detail.path, strategy: "merged", content: mergedText }, "merged");
-                    }
-                  }}
+                  wrap="off"
+                  onChange={(event: ChangeEvent<HTMLTextAreaElement>) => changeText(event.target.value, true)}
+                  onSelect={followCaret}
                 />
                 </div>
               ) : detail.submodule ? null : (
@@ -550,6 +849,7 @@ export function ConflictCenter({ repositoryPath, operation, onRepositoryChanged 
         ) : (
           <div className="ux-empty-state large"><Icon name="warning" /><strong>{loading ? "Loading conflict…" : "Select a conflict"}</strong></div>
         )}
+        {contextMenu}
       </main>
     </div>
   );

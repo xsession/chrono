@@ -1287,6 +1287,14 @@ body {
   stroke-dasharray: 3 2;
 }
 .ux-graph-ref-link { stroke-width: 1.5; opacity: 0.85; }
+/* From a node to the commit's text: a band in the colour of its column, and
+   that colour again at the left edge of the text, so that every row reads as
+   one thing with its node however far left the node sits. */
+.ux-graph-band { opacity: 0.16; }
+.ux-graph-band.is-dim { opacity: 0.05; }
+.ux-commit-row.is-selected .ux-graph-band { opacity: 0.3; }
+.ux-commit-row > .ux-commit-subject { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--lane, transparent) 70%, transparent); }
+.ux-commit-row.is-dimmed > .ux-commit-subject { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--lane, transparent) 20%, transparent); }
 
 /* Branch / Tag column (GitKraken): the refs that point at a commit sit on
    its row, the top of their branch chain, as a pill tinted with the lane
@@ -4323,3 +4331,99 @@ button.ux-refs-row:disabled { opacity: .55; cursor: default; }
 /* A repository that opens for the first time has the page to itself: nothing of
    the one that was left stays visible. */
 .ux-content.is-opening > :not(.ux-opening) { display: none; }
+/* The band behind a node runs to the end of the graph column. */
+.ux-graph-svg { overflow: visible; }
+
+/* Merge center: one conflict at a time, panes that stay together, resolved files (ConflictCenter.tsx) */
+.ux-conflict-files > header { position: relative; }
+.ux-conflict-progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: transparent; }
+.ux-conflict-progress > b { display: block; height: 100%; background: #4fa476; transition: width .2s; }
+.ux-conflict-file-scroll { min-height: 0; overflow: auto; }
+.ux-conflict-file-scroll > .ux-conflict-file-list { overflow: visible; }
+.ux-conflict-edited { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: #d6aa48; }
+.ux-conflict-resolved { border-top: 1px solid var(--ux-border); }
+.ux-conflict-resolved > header { display: flex; align-items: center; gap: 6px; padding: 7px 10px 4px; color: var(--ux-text-3); font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
+.ux-conflict-resolved > header b { color: #7fc79c; }
+.ux-conflict-resolved > div { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px 4px 10px; color: var(--ux-text-2); }
+.ux-conflict-resolved > div:hover { background: var(--ux-bg-2); }
+.ux-conflict-resolved .ux-icon { flex: 0 0 auto; width: 13px; height: 13px; color: #4fa476; }
+.ux-conflict-resolved span { flex: 1; min-width: 0; display: grid; }
+.ux-conflict-resolved strong, .ux-conflict-resolved small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ux-conflict-resolved strong { font-size: 10.5px; font-weight: 500; }
+.ux-conflict-resolved small { color: var(--ux-text-3); font-size: 8.5px; }
+.ux-conflict-resolved button { flex: 0 0 auto; min-height: 22px; padding: 2px 7px; border: 1px solid var(--ux-border); border-radius: 3px; background: transparent; color: var(--ux-text-2); font-size: 9px; }
+.ux-conflict-resolved button:hover:not(:disabled) { border-color: #4f8cc9; color: var(--ux-text-1, #fff); }
+.ux-conflicts-done .ux-conflict-resolved { width: min(440px, 90%); margin-top: 14px; border: 1px solid var(--ux-border); border-radius: 5px; text-align: left; max-height: 40vh; overflow: auto; }
+.ux-conflicts-done .ux-primary-button, .ux-conflicts-done > .ux-button { margin-top: 10px; }
+
+.ux-conflict-toolbar-actions { flex-wrap: wrap; justify-content: flex-end; }
+.ux-conflict-whole { margin-left: 8px; color: var(--ux-text-3); font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
+.ux-conflict-toolbar-actions .ux-button[aria-pressed="true"] { border-color: #3c6d9e; }
+.ux-conflict-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 10px; background: #3a311f; border-bottom: 1px solid #6b5a33; color: #ecd9a6; font-size: 10px; }
+.ux-conflict-notice .ux-icon { width: 14px; height: 14px; }
+.ux-conflict-notice span { flex: 1; min-width: 180px; }
+
+.ux-conflict-why { border-bottom: 1px solid var(--ux-border); background: var(--ux-bg-1); font-size: 10px; }
+.ux-conflict-why > button { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 26px; padding: 3px 10px; border: 0; background: transparent; color: var(--ux-text-2); text-align: left; font-size: 10px; }
+.ux-conflict-why > button:hover { background: var(--ux-bg-2); }
+.ux-conflict-why > button .ux-icon { width: 11px; height: 11px; flex: 0 0 auto; }
+.ux-conflict-why > button b { font-weight: 500; white-space: nowrap; color: var(--ux-text-1, #e2e6ed); }
+.ux-conflict-why > button small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ux-text-3); font-size: 9.5px; }
+.ux-conflict-why > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; max-height: 150px; overflow: auto; padding: 2px 10px 8px; }
+.ux-conflict-why section > header { display: flex; align-items: center; gap: 4px; padding: 3px 0; color: var(--ux-text-2); font-size: 9.5px; }
+.ux-conflict-why section > header b { margin-left: auto; color: var(--ux-text-3); font-weight: 500; }
+.ux-conflict-why ol { margin: 0; padding: 0; list-style: none; }
+.ux-conflict-why li { display: flex; align-items: baseline; gap: 7px; padding: 1.5px 0 1.5px 8px; border-left: 2px solid var(--side); }
+.ux-conflict-why li code { flex: 0 0 auto; color: var(--side); font-family: var(--ux-mono); font-size: 9.5px; }
+.ux-conflict-why li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ux-conflict-why li small { flex: 0 0 auto; color: var(--ux-text-3); font-size: 9px; }
+.ux-conflict-why p { margin: 2px 0; color: var(--ux-text-3); }
+
+/* Line numbers and the conflict in focus, in the three versions */
+.ux-conflict-stage pre.ux-merge-lines { padding: 6px 0; counter-reset: line; font-size: 9.5px; line-height: 1.45; }
+.ux-conflict-stage .ux-merge-line { counter-increment: line; padding-left: 0; min-width: max-content; }
+.ux-conflict-stage .ux-merge-line::before { content: counter(line); display: inline-block; width: 34px; margin-right: 9px; color: #5b6472; text-align: right; user-select: none; text-decoration: none; }
+.ux-merge-line.is-focus-in { outline: 0; background-image: linear-gradient(rgba(214, 170, 72, .16), rgba(214, 170, 72, .16)); }
+.ux-merge-line.is-focus-in::before { color: #e6c080; }
+.ux-merge-line.is-focus-gap { box-shadow: inset 0 2px 0 #d6aa48; }
+.ux-merge-result-lines .ux-merge-line.is-focus-in { background-image: none; outline: 1px solid rgba(214, 170, 72, .0); }
+.ux-merge-result-lines .ux-merge-line.is-focus-in .ux-merge-no { color: #e6c080; }
+
+/* The conflict being worked on */
+.ux-conflict-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; padding: 5px 8px; background: #2d241d; border-bottom: 1px solid #51402e; }
+.ux-conflict-bar button { min-height: 24px; display: inline-flex; align-items: center; gap: 2px; padding: 2px 8px; border: 1px solid #5b4a34; border-radius: 3px; background: #352c22; color: #ded3bf; font-size: 9.5px; }
+.ux-conflict-bar button:hover:not(:disabled), .ux-conflict-bar button:focus-visible { border-color: #947346; background: #473724; outline: 0; }
+.ux-conflict-bar button:disabled { opacity: .45; }
+.ux-conflict-bar button[aria-pressed="true"] { border-color: #d6aa48; }
+.ux-conflict-bar button small { margin-left: 5px; opacity: .65; font-size: 8.5px; }
+.ux-conflict-bar button.side-current, .ux-conflict-bar button.side-incoming { border-color: color-mix(in srgb, var(--side) 60%, transparent); background: var(--side-bg); }
+.ux-conflict-bar button.side-current:hover, .ux-conflict-bar button.side-incoming:hover { background: color-mix(in srgb, var(--side) 30%, transparent); }
+.ux-conflict-nav { display: inline-flex; align-items: center; gap: 4px; }
+.ux-conflict-nav strong { min-width: 92px; color: #e6c080; font-size: 10.5px; text-align: center; white-space: nowrap; }
+.ux-conflict-nav button { padding: 2px 4px; }
+.ux-conflict-nav button .ux-icon { width: 13px; height: 13px; }
+.ux-conflict-nav button.is-up .ux-icon { transform: rotate(180deg); }
+.ux-conflict-bar button.ux-conflict-where { border-color: transparent; background: transparent; color: #b9a783; font-family: var(--ux-mono); }
+.ux-conflict-rest { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding-left: 10px; border-left: 1px solid #51402e; color: #b9a783; font-size: 9.5px; white-space: nowrap; }
+.ux-conflict-keys { margin-left: auto; color: #8f8168; font-family: var(--ux-mono); font-size: 8.5px; white-space: nowrap; cursor: help; }
+.ux-merge-result { grid-template-rows: auto auto minmax(0, 1fr); }
+.ux-merge-result > header { min-height: 38px; flex-wrap: wrap; }
+.ux-merge-result > header > div:last-child { align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.ux-merge-result > header .ux-icon-button:disabled { opacity: .35; }
+
+/* Line numbers in the editor: the gutter is drawn behind the text field */
+.ux-merge-editor > .ux-merge-backdrop > div > i { display: inline-block; width: 36px; margin-right: 10px; color: #5b6472; font-style: normal; text-align: right; }
+.ux-merge-editor > textarea { padding-left: 56px; }
+.ux-merge-editor > .ux-merge-backdrop > div.is-focus { background-image: linear-gradient(rgba(214, 170, 72, .10), rgba(214, 170, 72, .10)); }
+.ux-merge-editor > .ux-merge-backdrop > div.is-focus > i { color: #e6c080; }
+.ux-conflict-file-list > button:has(.ux-conflict-edited) { grid-template-columns: 22px minmax(0, 1fr) auto auto; }
+.ux-conflicts-done .ux-conflict-resolved .ux-icon { width: 13px; height: 13px; padding: 0; border: 0; border-radius: 0; background: transparent; color: #4fa476; }
+.ux-conflict-center.ux-conflicts-done { grid-template-columns: minmax(0, 1fr); align-content: center; overflow: auto; }
+.ux-conflicts-done .ux-primary-button:not(:disabled) { color: #fff; }
+
+/* Moving a tag by dragging it onto a commit. */
+.ux-ref-pill[draggable="true"] { cursor: grab; }
+.ux-ref-pill[draggable="true"]:active { cursor: grabbing; }
+.ux-commit-row.is-tag-drop { background: color-mix(in srgb, var(--ux-accent, #4c9aff) 22%, transparent) !important; box-shadow: inset 0 0 0 1px var(--ux-accent, #4c9aff); }
+/* Double-click checks a commit or branch out: it must not select the text under the pointer. */
+.ux-commit-row { user-select: none; -webkit-user-select: none; }

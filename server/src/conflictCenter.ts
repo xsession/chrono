@@ -566,3 +566,92 @@ export async function resolveConflict(
     keys.find((candidate) => candidate > request.file) ?? keys[0] ?? null;
   return { remaining: keys.length, nextPath };
 }
+
+/** Files whose conflict was resolved in the operation still going on. Git
+ *  keeps their three versions (the "resolve-undo" record) until the commit,
+ *  which is what lets a wrong resolution be taken back. Git older than 2.36
+ *  cannot list them: the list is empty there. */
+export async function resolvedConflicts(inputPath: string): Promise<string[]> {
+  if (!(await repositoryOperationState(inputPath).catch(() => null))?.operation) return [];
+  const output = await runGitRaw(inputPath, ["ls-files", "--resolve-undo", "-z", "--"]);
+  if (output.code !== 0) return [];
+  const open = await parseConflicts(inputPath);
+  const files = new Set<string>();
+  for (const record of output.stdout.toString("utf8").split("\0")) {
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const file = record.slice(tab + 1);
+    if (!open.has(file)) files.add(file);
+  }
+  return [...files].sort();
+}
+
+/** Brings a conflict back: the file gets Git's conflict markers again and is
+ *  unresolved in the index. Works on a file still in conflict (start over)
+ *  and on one already resolved. Edits made to the file since are lost. */
+export async function reopenConflict(inputPath: string, relative: string): Promise<void> {
+  if (!pathIsSafe(relative)) throw invalidError("conflict path is not a safe repository-relative path");
+  const open = await parseConflicts(inputPath);
+  if (!open.has(relative) && !(await resolvedConflicts(inputPath)).includes(relative)) {
+    throw invalidError(`${relative} has no conflict to bring back: Git only keeps the versions until the commit`);
+  }
+  const entries = open.get(relative);
+  const gitlink = entries && [entries.base, entries.current, entries.incoming].some((entry) => entry && stageKind(entry.mode) === "gitlink");
+  if (!gitlink) {
+    const merged = await runGit(inputPath, ["checkout", "--merge", "--", relative]);
+    if (merged.code === 0) return;
+    // A submodule, or a file one side deleted: only the index can go back.
+    if (open.has(relative)) throw new AppError("command", `git checkout --merge: ${merged.stderr.trim()}`);
+  }
+  if (!open.has(relative)) await checkedStdout(inputPath, ["update-index", "--unresolve", "--", relative]);
+}
+
+export interface ConflictCommit {
+  oid: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface ConflictHistory {
+  current: ConflictCommit[];
+  incoming: ConflictCommit[];
+  currentCount: number;
+  incomingCount: number;
+}
+
+const HISTORY_LIMIT = 15;
+
+/** The commits of each side that changed this file since the two parted:
+ *  why the conflict is there. For a rebase, cherry-pick or revert the
+ *  incoming side is the one commit being applied. */
+export async function conflictHistory(inputPath: string, relative: string): Promise<ConflictHistory> {
+  if (!pathIsSafe(relative)) throw invalidError("conflict path is not a safe repository-relative path");
+  const empty: ConflictHistory = { current: [], incoming: [], currentCount: 0, incomingCount: 0 };
+  const operation = (await repositoryOperationState(inputPath).catch(() => null))?.operation ?? null;
+  const head = operation === "merge" ? "MERGE_HEAD" : operation === "cherryPick" ? "CHERRY_PICK_HEAD" : operation === "revert" ? "REVERT_HEAD" : operation === "rebase" ? "REBASE_HEAD" : null;
+  if (!head) return empty;
+  const other = (await runGit(inputPath, ["rev-parse", "-q", "--verify", `${head}^{commit}`])).stdout.trim().split("\n")[0];
+  if (!other) return empty;
+  const list = async (args: string[]): Promise<ConflictCommit[]> => {
+    const out = await runGit(inputPath, ["log", "--format=%H%x00%s%x00%an%x00%cI", ...args]);
+    if (out.code !== 0) return [];
+    return out.stdout.split("\n").filter(Boolean).map((line) => { const [oid, subject, author, date] = line.split("\0"); return { oid, subject: subject ?? "", author: author ?? "", date: date ?? "" }; });
+  };
+  const count = async (range: string) => Number.parseInt((await runGit(inputPath, ["rev-list", "--count", range, "--", relative])).stdout.trim(), 10) || 0;
+  if (operation !== "merge") {
+    const [current, incoming, currentCount] = await Promise.all([
+      list(["-n", String(HISTORY_LIMIT), `${other}..HEAD`, "--", relative]),
+      list(["-n", "1", other, "--"]),
+      count(`${other}..HEAD`),
+    ]);
+    return { current, incoming, currentCount, incomingCount: incoming.length };
+  }
+  const [current, incoming, currentCount, incomingCount] = await Promise.all([
+    list(["-n", String(HISTORY_LIMIT), `${other}..HEAD`, "--", relative]),
+    list(["-n", String(HISTORY_LIMIT), `HEAD..${other}`, "--", relative]),
+    count(`${other}..HEAD`),
+    count(`HEAD..${other}`),
+  ]);
+  return { current, incoming, currentCount, incomingCount };
+}

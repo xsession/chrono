@@ -100,6 +100,30 @@ export async function deleteTag(inputPath: string, name: string): Promise<Comman
   return checked(inputPath, ["tag", "-d", safeRefName(name)]);
 }
 
+/**
+ * Moves an existing tag to another commit. A lightweight tag just points at
+ * the new commit; an annotated tag is written again with the message it had
+ * (signed again when it was signed), so the tagger and date become those of
+ * the move. The old tag stays untouched when writing the new one fails.
+ */
+export async function moveTag(inputPath: string, name: string, revision: string): Promise<CommandResult> {
+  const tag = safeRefName(name);
+  const rev = safeRevision(revision);
+  const ref = `refs/tags/${tag}`;
+  if ((await runGit(inputPath, ["rev-parse", "-q", "--verify", ref])).code !== 0) throw invalidError(`there is no tag ${tag}`);
+  const wanted = await runGit(inputPath, ["rev-parse", "-q", "--verify", `${rev}^{commit}`]);
+  if (wanted.code !== 0) throw invalidError(`${rev} is not a commit in this repository`);
+  const target = wanted.stdout.trim();
+  const now = await runGit(inputPath, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
+  if (now.code === 0 && now.stdout.trim() === target) throw invalidError(`${tag} already points at ${target.slice(0, 8)}`);
+  const info = await checkedStdout(inputPath, ["for-each-ref", "--format=%(objecttype)%00%(contents:subject)%00%(contents:body)%00%(contents:signature)", ref]);
+  const [type, subject = "", body = "", signature = ""] = info.split("\0");
+  if (type !== "tag") return checked(inputPath, ["tag", "-f", tag, target]);
+  const args = ["tag", "-f", signature.trim() ? "-s" : "-a", "--cleanup=whitespace", "-m", subject.trim() || tag];
+  if (body.trim()) args.push("-m", body.replace(/\s+$/, ""));
+  return checked(inputPath, [...args, tag, target]);
+}
+
 // --- Merge ------------------------------------------------------------------
 
 export type MergeStrategy = "no-ff" | "squash" | "ff-only";

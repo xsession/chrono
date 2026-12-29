@@ -184,6 +184,10 @@ export type SubmoduleConflictInfo = {
   wentBack?: boolean;
 };
 
+export type ConflictCommit = { oid: string; subject: string; author: string; date: string };
+/** The commits of each side that changed a conflicted file. */
+export type ConflictHistory = { current: ConflictCommit[]; incoming: ConflictCommit[]; currentCount: number; incomingCount: number };
+
 export type ConflictKind = "content" | "addAdd" | "currentDeleted" | "incomingDeleted" | "bothDeleted" | "complex";
 
 export type ConflictFileSummary = {
@@ -950,6 +954,11 @@ export type DetachedFix = {
   tags?: string[];
 };
 export type SubmoduleBulkResult = { path: string; status: "ok" | "skipped" | "failed"; message: string };
+/** Merging or rebasing one branch in many submodules (server: submoduleIntegrate.ts). */
+export type IntegrateMode = "merge" | "rebase";
+export type IntegratePlanRow = { path: string; initialized: boolean; current: string | null; branches: string[]; remoteOnly: string[]; defaultBranch: string | null };
+export type IntegrateRequest = { targets: string[]; mode: IntegrateMode; source: string; /** "": the default branch of each submodule */ target: string; preview?: boolean; keepConflicts?: boolean; noFastForward?: boolean; record?: boolean };
+export type IntegrateResult = { path: string; status: "ok" | "skipped" | "failed" | "conflict"; message: string; source?: string; target?: string; commits?: number; conflicts?: string[]; before?: string; after?: string };
 export type SubmoduleForeachResult = { path: string; code: number | null; stdout: string; stderr: string; ms: number };
 export type SubmoduleManifest = {
   root: string;

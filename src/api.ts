@@ -6,6 +6,7 @@ import type {
   CloneRequest,
   CommandResult,
   ConflictFileDetail,
+  ConflictHistory,
   ConflictFileSummary,
   ConflictResolutionRequest,
   ConflictResolutionResult,
@@ -106,6 +107,9 @@ import type {
   LfsLock,
   LfsStatus,
   SubmoduleBulkResult,
+  IntegratePlanRow,
+  IntegrateRequest,
+  IntegrateResult,
   DetachedFix,
   SubmoduleForeachResult,
   SubmoduleManifest,
@@ -166,7 +170,7 @@ export function saveApiConnection(connection: { url: string; token: string }): v
 // Writes are never cancelled.
 const READ_ROUTES = new Set([
   "repository_summary", "repository_remotes", "repository_history", "repository_history_page", "history_query",
-  "repository_status", "repository_branches", "repository_conflicts", "conflict_plan", "search_commits", "commit_details",
+  "repository_status", "repository_branches", "repository_conflicts", "conflict_plan", "conflict_resolved", "conflict_history", "search_commits", "commit_details",
   "commit_file_diff", "list_tags", "reference_groups", "working_tree_diff", "unstaged_file_diff", "list_tree",
   "file_at_revision", "commit_activity", "diff_revisions", "history_change_stats", "compare_refs", "range_diff",
   "repository_health", "file_history", "line_history", "blame_file", "contributors", "worktree_summaries",
@@ -506,6 +510,12 @@ export const api = {
   solveConflicts: (path: string, files?: string[]) => invoke<SolvedConflict[]>("conflict_solve", { path, files }),
   startSubmoduleMerge: (path: string, file: string) => invoke<string>("conflict_start_merge", { path, file }),
   conflicts: (path: string) => invoke<ConflictFileSummary[]>("repository_conflicts", { path }),
+  /** Files resolved in the operation still going on; each can be reopened. */
+  resolvedConflicts: (path: string) => invoke<string[]>("conflict_resolved", { path }),
+  /** The commits of each side that changed the file. */
+  conflictHistory: (path: string, file: string) => invoke<ConflictHistory>("conflict_history", { path, file }),
+  /** Brings a conflict back with Git's markers (start over, or undo a resolution). */
+  reopenConflict: (path: string, file: string) => invoke<void>("conflict_reopen", { path, file }),
   conflictDetail: (path: string, file: string) => invoke<ConflictFileDetail>("conflict_detail", { path, file }),
   resolveConflict: (path: string, request: ConflictResolutionRequest) =>
     invoke<ConflictResolutionResult>("resolve_conflict", { path, ...request }),
@@ -522,6 +532,8 @@ export const api = {
   createTag: (path: string, name: string, revision: string, message: string) =>
     invoke<CommandResult>("create_tag", { path, name, revision, message }),
   deleteTag: (path: string, name: string) => invoke<CommandResult>("delete_tag", { path, name }),
+  /** Moves an existing tag to another commit; an annotated tag keeps its message. */
+  moveTag: (path: string, name: string, revision: string) => invoke<CommandResult>("move_tag", { path, name, revision }),
   mergeBranch: (path: string, branch: string, strategy: "no-ff" | "squash" | "ff-only") =>
     invoke<CommandResult>("merge_branch", { path, branch, strategy }),
   workingTreeDiff: (path: string, file: string) => invoke<WorkingTreeDiff>("working_tree_diff", { path, file }),
@@ -644,6 +656,8 @@ export const api = {
   submodulePushCheck: (path: string, fetch = true) => invoke<{ issues: SubmodulePushIssue[] }>("submodule_push_check", { path, fetch }),
   submodulePushFix: (path: string, target: string, fix: SubmodulePushFix, branch?: string) => invoke<string>("submodule_push_fix", { path, target, fix, branch }),
   submoduleBulk: (path: string, action: SubmoduleBulkAction, targets: string[]) => invoke<SubmoduleBulkResult[]>("submodule_bulk", { path, action, targets }),
+  submoduleIntegratePlan: (path: string, targets: string[]) => invoke<IntegratePlanRow[]>("submodule_integrate_plan", { path, targets }),
+  submoduleIntegrate: (path: string, request: IntegrateRequest) => invoke<IntegrateResult[]>("submodule_integrate", { path, ...request }),
   submoduleForeach: (path: string, command: string, targets: string[]) => invoke<SubmoduleForeachResult[]>("submodule_foreach", { path, command, targets }),
   submoduleManifest: (path: string) => invoke<SubmoduleManifest>("submodule_manifest", { path }),
   superprojectChain: (path: string) => invoke<Array<{ path: string; name: string }>>("superproject_chain", { path }),

@@ -25,7 +25,7 @@ for (const action of ["Fetch", "Pull", "Push", "refresh", "Open repository", "Cl
   must("src/App.tsx", action, `app binds ${action}`);
 }
 
-for (const control of ["setHighlight(\"all\")", "setHighlight(\"current\")", "setHighlight(\"selected\")", "setShowChanges", "setScope", "Graph scope", "Reference visibility", "Solo current", "Show all", "toggleRef", "onLoadNewer", "onLoadMore", "onContextMenu", "ux-commit-context-menu", "CommitDiffView", "setDiffFile", "Cherry-pick", "Create branch here", "Create tag here", "onCommitAction", "Reset soft", "Reset mixed", "Reset hard", "onResetTo", "visibleHistoryRows", "onScroll", "ResizeObserver", "ux-history-virtual-spacer"]) {
+for (const control of ["setHighlight(\"all\")", "setHighlight(\"current\")", "setHighlight(\"selected\")", "setShowChanges", "setScope", "Graph scope", "Reference visibility", "Solo current", "Show all", "toggleRef", "onLoadNewer", "onLoadMore", "onContextMenu", "ux-commit-context-menu", "CommitDiffView", "setDiffFile", "Cherry-pick", "Create branch here", "Create tag here", "Move a tag here", "onMoveTag", "TAG_DRAG_TYPE", "onCheckoutCommit", "onCommitAction", "Reset soft", "Reset mixed", "Reset hard", "onResetTo", "visibleHistoryRows", "onScroll", "ResizeObserver", "ux-history-virtual-spacer"]) {
   must("src/components/CommitGraph.tsx", control, `history binds ${control}`);
 }
 for (const control of ["onCreate", "onDelete", "api.listTags", "api.createTag", "api.deleteTag", "api.mergeBranch", "setAnnotated"]) {
@@ -46,7 +46,7 @@ for (const control of ["api.diffRevisions", "api.fileAtRevision", "Previous revi
 for (const control of ["api.listTree", "api.fileAtRevision", "onExport", "jumpTo", "toggleDir"]) {
   must("src/components/RepoBrowser.tsx", control, `repo browser binds ${control}`);
 }
-for (const control of ["api.conflicts", "api.conflictDetail", "api.resolveConflict", "Reset working copy", "Save, stage & next", "Stage working copy & next", "api.conflictPlan", "api.solveConflicts", "api.startSubmoduleMerge", "ConflictLinePicker", "Pick lines…"]) {
+for (const control of ["api.conflicts", "api.conflictDetail", "api.resolveConflict", "Discard edits", "Start over", "Reopen", "api.reopenConflict", "api.resolvedConflicts", "api.conflictHistory", "Save, stage & next", "Stage working copy & next", "api.conflictPlan", "api.solveConflicts", "api.startSubmoduleMerge", "ConflictLinePicker", "Pick lines…"]) {
   must("src/components/ConflictCenter.tsx", control, `conflict center binds ${control}`);
 }
 for (const control of ["onDraftCommit", "Draft with local AI", "draftCommit", "CommitDraftOptions", "draftStyle", "issueReference", "Issue reference", "Conventional", "Plain", "Commit message quality", "Subject ≤ 72 characters", "Offline local draft"]) {
@@ -62,7 +62,7 @@ for (const control of ["clickWidgetButton", "runScript", "setThemeId", "setDockP
   must("src/components/CherryParityPanel.tsx", control, `workbench binds ${control}`);
 }
 
-for (const route of ["list_tags", "create_tag", "delete_tag", "merge_branch", "working_tree_diff", "unstaged_file_diff", "stage_hunks", "clean_untracked", "list_tree", "file_at_revision", "export_revision", "create_patch", "save_patch", "apply_patch", "commit_activity", "diff_revisions", "reference_groups", "create_branch_at", "reset_to_commit", "repository_remotes", "range_diff", "repository_health", "draft_commit_message"]) {
+for (const route of ["list_tags", "create_tag", "delete_tag", "move_tag", "merge_branch", "working_tree_diff", "unstaged_file_diff", "stage_hunks", "clean_untracked", "list_tree", "file_at_revision", "export_revision", "create_patch", "save_patch", "apply_patch", "commit_activity", "diff_revisions", "reference_groups", "create_branch_at", "reset_to_commit", "repository_remotes", "range_diff", "repository_health", "draft_commit_message"]) {
   must("server/index.ts", `${route}:`, `server exposes ${route}`);
 }
 

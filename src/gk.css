@@ -414,8 +414,9 @@
 /* ================================================================ roadmap features */
 
 /* lane palettes (graph.ts uses var(--lane-N)) */
-:root { --lane-0: #4f9cf9; --lane-1: #70c58f; --lane-2: #d88ae6; --lane-3: #e1a667; --lane-4: #67c4cd; --lane-5: #e06c75; --lane-6: #c3a15f; --lane-7: #98c379; }
-html[data-palette="colorblind"] { --lane-0: #0072b2; --lane-1: #e69f00; --lane-2: #56b4e9; --lane-3: #009e73; --lane-4: #f0e442; --lane-5: #d55e00; --lane-6: #cc79a7; --lane-7: #ffffff; }
+/* Graph columns, in the order of the colour wheel (src/graph.ts). */
+:root { --lane-0: #2fb4d8; --lane-1: #4d8df6; --lane-2: #9a6ff0; --lane-3: #cf63d6; --lane-4: #ec5f8e; --lane-5: #ee6b58; --lane-6: #f09a48; --lane-7: #e2c348; --lane-8: #8bcd58; --lane-9: #3ecb9c; }
+html[data-palette="colorblind"] { --lane-0: #0072b2; --lane-1: #e69f00; --lane-2: #56b4e9; --lane-3: #009e73; --lane-4: #f0e442; --lane-5: #d55e00; --lane-6: #cc79a7; --lane-7: #ffffff; --lane-8: #999999; --lane-9: #a6761d; }
 html.lane-glyphs .ux-graph-svg circle.ux-graph-node:not(.ux-graph-node--merge) { stroke-width: 3; stroke-dasharray: 2 1.5; }
 html.high-contrast { --ux-text-2: #e6ebf2; --ux-text-3: #c3cad5; --ux-border: #7a8392; --gk-line: #7a8392; --gk-grey: #c3cad5; }
 html.high-contrast .ux-commit-row.is-selected { outline: 2px solid #fff; outline-offset: -2px; }
@@ -787,7 +788,11 @@ button.sm-twisty:hover { background: var(--gk-bg-3); color: #fff; }
 .sm-bulk.has-picked { background: color-mix(in srgb, var(--gk-teal) 8%, transparent); color: inherit; }
 .sm-bulk-hint { opacity: .8; }
 .sm-bulk-pickers { display: inline-flex; gap: 10px; }
-.sm-bulk-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+/* On a line of its own, with or without a selection: picking a submodule must not move the list. */
+.sm-bulk-actions { display: flex; flex-basis: 100%; flex-wrap: wrap; gap: 4px; }
+.sm-row:not(.sm-header) { user-select: none; }
+.sm-row.is-picked { background: color-mix(in srgb, var(--gk-teal) 14%, transparent); box-shadow: inset 3px 0 0 var(--gk-teal); }
+.sm-row.is-picked.is-selected { background: color-mix(in srgb, var(--gk-teal) 24%, transparent); }
 .sm-working { display: inline-flex; align-items: center; gap: 6px; color: var(--gk-teal); }
 .sm-results { flex: none; max-height: 38%; display: flex; flex-direction: column; border-top: 1px solid var(--gk-line); background: var(--gk-bg-1); }
 .sm-results > header { display: flex; align-items: center; gap: 12px; padding: 6px 16px; font-size: 12px; border-bottom: 1px solid var(--gk-line); }
@@ -1263,3 +1268,27 @@ html:not(.wrap-diffs) .tg-blame-line { width: max-content; min-width: 100%; grid
 .gk-tool-button.is-spinning .ux-icon { animation: gk-refresh-spin .9s linear infinite; }
 @keyframes gk-refresh-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .gk-tool-button.is-spinning .ux-icon { animation: none; opacity: .6; } }
+
+/* Merge or rebase a branch in many submodules (SubmoduleIntegrateDialog.tsx). */
+.si-dialog { width: min(860px, calc(100vw - 30px)); }
+.si-choice { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.si-choice label { display: grid; gap: 3px; flex: 1 1 220px; min-width: 0; font-size: 11px; color: #b6bdc8; }
+.si-choice select { height: 30px; min-width: 0; padding: 0 6px; border: 1px solid var(--ux-border); border-radius: var(--ux-radius); background: var(--ux-bg-0); color: inherit; }
+.si-mode { display: flex; flex: none; border: 1px solid var(--ux-border); border-radius: var(--ux-radius); overflow: hidden; }
+.si-mode button { height: 28px; padding: 0 14px; border: 0; background: transparent; color: var(--gk-grey); font-size: 12px; }
+.si-mode button.is-active { background: var(--gk-teal); color: #0d1614; font-weight: 600; }
+.si-options { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: #c7ced8; }
+.si-options label { display: flex; align-items: center; gap: 6px; }
+.si-tally { margin: 2px 0 0; font-size: 12px; color: var(--gk-grey); }
+.si-tally strong { color: var(--ux-text-1, #e6e9ee); }
+.si-list { max-height: 46vh; overflow: auto; }
+.si-row { display: grid; grid-template-columns: 18px minmax(120px, 1.1fr) minmax(70px, .7fr) minmax(0, 2.4fr) auto; align-items: baseline; gap: 8px; padding: 5px 8px; border-bottom: 1px solid #ffffff0d; font-size: 12px; }
+.si-row > input { align-self: center; margin: 0; }
+.si-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.si-branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--gk-grey); font-family: var(--ux-mono); font-size: 11px; }
+.si-message { min-width: 0; color: #c7ced8; }
+.si-message small { color: var(--gk-grey); }
+.si-row.is-ok b { color: var(--gk-green); }
+.si-row.is-skipped, .si-row.is-skipped .si-message { color: var(--gk-grey); }
+.si-row.is-conflict b, .si-row.is-conflict .si-message { color: var(--gk-orange); }
+.si-row.is-failed b, .si-row.is-failed .si-message { color: var(--gk-red); }

@@ -5,9 +5,10 @@ import type { BranchRecord, CommitDetails, CommitRecord, HistoryChangeStat, Stas
 import { api } from "../api";
 import {
   authorHue, authorInitials, commitRefTags, describeRefTag, graphWidth,
-  firstParentChain, laneX, layoutGraph, ROW_H, unionIds,
+  autoRefsWidth, firstParentChain, laneX, layoutGraph, refsFullWidth, refsThatFit, ROW_H, unionIds,
 } from "../graph";
 import type { GraphRowData, RefTag } from "../graph";
+import { TAG_DRAG_TYPE } from "../tagMove";
 import { Icon } from "./Icon";
 import { SplitHandle } from "./SplitHandle";
 import { ColumnGrip, useStoredColumns, useStoredWidth } from "./ColumnGrip";
@@ -40,6 +41,12 @@ type Props = {
   onCommitAction?: (action: "cherry-pick" | "revert", commit: CommitRecord) => void | Promise<void>;
   onCreateBranchAt?: (commit: CommitRecord) => void | Promise<void>;
   onCreateTagAt?: (commit: CommitRecord) => void | Promise<void>;
+  /** a tag (by name) was dragged onto a commit */
+  onMoveTag?: (tag: string, commit: CommitRecord) => void | Promise<void>;
+  /** "Move a tag here…": the host asks which tag */
+  onMoveTagHere?: (commit: CommitRecord) => void | Promise<void>;
+  /** changes when the repository's refs may have changed, to load tags again */
+  refreshKey?: number;
   onResetTo?: (commit: CommitRecord, mode: "soft" | "mixed" | "hard") => void | Promise<void>;
   actionBusy?: boolean;
   onOpenWorktree?: (path: string) => void | Promise<void>;
@@ -65,6 +72,8 @@ type Props = {
   onRestoreFile?: (revision: string, file: string) => void | Promise<void>;
   /** double-click on a branch or tag pill in the Branch / Tag column */
   onCheckoutRef?: (tag: RefTag) => void | Promise<void>;
+  /** double-click on a commit row; `refs` are the labels on that commit */
+  onCheckoutCommit?: (commit: CommitRecord, refs: RefTag[]) => void | Promise<void>;
 };
 
 type HighlightMode = "all" | "current" | "selected" | "fork";
@@ -83,6 +92,9 @@ const GRAPH_WIDTH_STORAGE = "chrono.history.graphWidth.v2";
 const GRAPH_MIN_WIDTH = 48;
 const HISTORY_COLUMNS = { refs: 160, author: 140, date: 104, changes: 116, sha: 84 };
 const COMMIT_MIN = 160;
+/** What the commit text keeps when the Branch / Tag column widens by itself. */
+const COMMIT_COMFORT = 380;
+const REFS_AUTO_STORAGE = "chrono.history.refsAuto";
 
 
 /** Radius of a commit node, which carries its author's initials. */
@@ -101,25 +113,35 @@ function RefName({ name }: { name: string }) {
 }
 
 /** Branch / Tag cell: the refs pointing at this row's commit (the top of
- *  their branch chain), the first one as a pill in the lane's colour and the
- *  rest as "+n", with a line running on to the node in the graph column. */
-function RefTagCell({ tags, color, onCheckout }: { tags: RefTag[]; color: string; onCheckout?: (tag: RefTag) => void }) {
+ *  their branch chain) as pills in the lane's colour, as many as the column
+ *  has room for and the rest as "+n", with a line running on to the node in
+ *  the graph column. */
+function RefTagCell({ tags, color, width, onCheckout, canDragTags = false }: { tags: RefTag[]; color: string; /** of the column */ width: number; onCheckout?: (tag: RefTag) => void; /** tags can be dragged onto another commit */ canDragTags?: boolean }) {
   if (!tags.length) return <span className="ux-ref-cell" />;
-  const [first, ...rest] = tags;
+  const shown = tags.slice(0, refsThatFit(tags, width));
+  const rest = tags.slice(shown.length);
   // Double-click checks out the branch (the local one, or a tracking branch
   // for a remote-only one) or the tag; the checked-out branch, stashes and
   // worktrees have nothing to check out.
-  const checkable = onCheckout && !first.current && (first.kind === "branch" || first.kind === "tag");
-  const icon = first.kind === "tag" ? "tag" : first.kind === "stash" ? "stash" : first.kind === "worktree" ? "worktree" : first.current ? "check" : "branch";
+  const canCheckOut = (tag: RefTag) => Boolean(onCheckout) && !tag.current && (tag.kind === "branch" || tag.kind === "tag");
   return (
-    <span className="ux-ref-cell has-refs" style={{ ["--lane" as string]: color }} title={`${tags.map(describeRefTag).join("\n")}${checkable ? `\n\nDouble-click to check out ${first.name}` : ""}`}>
-      <span className={`ux-ref-pill ux-ref-pill--${first.kind}${first.current ? " is-current" : ""}${checkable ? " is-checkable" : ""}`}
-        onDoubleClick={checkable ? (event) => { event.stopPropagation(); onCheckout(first); } : undefined}>
-        <Icon name={icon} />
-        <RefName name={first.name} />
-        {first.kind === "branch" && first.local && <span className="ux-ref-where" aria-label="local">●</span>}
-        {first.remotes.length > 0 && <Icon name="cloud" className="ux-ref-where" />}
-      </span>
+    <span className="ux-ref-cell has-refs" style={{ ["--lane" as string]: color }} title={rest.length ? `Also here:\n${rest.map(describeRefTag).join("\n")}` : undefined}>
+      {shown.map((tag) => {
+        const checkable = canCheckOut(tag);
+        const icon = tag.kind === "tag" ? "tag" : tag.kind === "stash" ? "stash" : tag.kind === "worktree" ? "worktree" : tag.current ? "check" : "branch";
+        return (
+          <span key={`${tag.kind}:${tag.name}`} className={`ux-ref-pill ux-ref-pill--${tag.kind}${tag.current ? " is-current" : ""}${checkable ? " is-checkable" : ""}`}
+            title={`${describeRefTag(tag)}${checkable ? `\n\nDouble-click to check out ${tag.name}` : ""}${canDragTags && tag.kind === "tag" ? "\nDrag onto another commit to move the tag" : ""}`}
+            draggable={canDragTags && tag.kind === "tag" ? true : undefined}
+            onDragStart={canDragTags && tag.kind === "tag" ? (event) => { event.stopPropagation(); event.dataTransfer.setData(TAG_DRAG_TYPE, tag.name); event.dataTransfer.effectAllowed = "move"; } : undefined}
+            onDoubleClick={checkable ? (event) => { event.stopPropagation(); onCheckout!(tag); } : undefined}>
+            <Icon name={icon} />
+            <RefName name={tag.name} />
+            {tag.kind === "branch" && tag.local && <span className="ux-ref-where" aria-label="local">●</span>}
+            {tag.remotes.length > 0 && <Icon name="cloud" className="ux-ref-where" />}
+          </span>
+        );
+      })}
       {rest.length > 0 && <span className="ux-ref-more">+{rest.length}</span>}
     </span>
   );
@@ -180,7 +202,7 @@ function elbowOut(fx: number, tx: number, y: number, rowH: number): string {
  *  When `highlight` is a set, every piece of geometry not feeding from / to
  *  a highlighted commit is dimmed (SourceGit highlight modes). */
 function RowGraph({
-  item, isHead, highlight, hasRefs, svgWidth, rowH,
+  item, isHead, highlight, hasRefs, svgWidth, rowH, bandWidth,
 }: {
   item: GraphRowData;
   isHead: boolean;
@@ -189,6 +211,8 @@ function RowGraph({
   hasRefs: boolean;
   svgWidth: number;
   rowH: number;
+  /** Where the graph column ends: the band behind a node runs up to there. */
+  bandWidth: number;
 }) {
   const y = rowH / 2;
   const x = laneX(item.lane);
@@ -198,6 +222,7 @@ function RowGraph({
   const { authorName, authorEmail } = item.commit;
   return (
     <svg className="ux-graph-svg" width={svgWidth} height={rowH} viewBox={`0 0 ${svgWidth} ${rowH}`} aria-hidden="true">
+      <rect className={`ux-graph-band${nodeDim ? " is-dim" : ""}`} x={x} y={y - NODE_R - 1} width={Math.max(0, bandWidth - x)} height={NODE_R * 2 + 2} style={{ fill: item.color }} />
       {hasRefs && <line className={`ux-graph-line ux-graph-ref-link${nodeDim ? " is-dim" : ""}`} style={{ stroke: item.color }} x1={0} y1={y} x2={x} y2={y} />}
       {item.through.map((seg, index) => (
         <line key={`t${index}`} className={`ux-graph-line${dimOf(seg.childIds) ? " is-dim" : ""}`} style={{ stroke: seg.color }} x1={laneX(seg.lane)} y1={0} x2={laneX(seg.lane)} y2={rowH} />
@@ -224,7 +249,7 @@ function RowGraph({
 /** Two lines and a thumb's height. */
 const PHONE_ROW_H = 56;
 
-export function CommitGraph({ repositoryPath, commits, branches, headSha, selected, onSelect, onCopyCommit, onCommitAction, onCreateBranchAt, onCreateTagAt, onResetTo, actionBusy = false, onOpenWorktree, historyHasNewer = false, historyHasMore = false, historyLoading = false, historyLoadingDirection = null, onLoadNewer, onLoadMore, wipNode = null, inspector, scrollTo = null, extraActions = [], overlay, showDiff = true, onRestoreFile, onCheckoutRef }: Props) {
+export function CommitGraph({ repositoryPath, commits, branches, headSha, selected, onSelect, onCopyCommit, onCommitAction, onCreateBranchAt, onCreateTagAt, onMoveTag, onMoveTagHere, refreshKey = 0, onResetTo, actionBusy = false, onOpenWorktree, historyHasNewer = false, historyHasMore = false, historyLoading = false, historyLoadingDirection = null, onLoadNewer, onLoadMore, wipNode = null, inspector, scrollTo = null, extraActions = [], overlay, showDiff = true, onRestoreFile, onCheckoutRef, onCheckoutCommit }: Props) {
   const phone = usePhone();
   const rowH = phone ? PHONE_ROW_H : ROW_H;
   const autolinkRules = useAutolinks(repositoryPath);
@@ -266,13 +291,25 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
   const [showChanges, setShowChanges] = useState(() => localStorage.getItem("chrono.history.changes") !== "off");
   const [graphColWidthOverride, setGraphColWidthOverride] = useState<number>(() => Number.parseInt(localStorage.getItem(GRAPH_WIDTH_STORAGE) ?? "0", 10) || 0);
   const [tags, setTags] = useState<TagRecord[]>([]);
+  const canMoveTags = Boolean(onMoveTag) && !actionBusy;
+  /** the commit a dragged tag is over */
+  const [tagDropRow, setTagDropRow] = useState<string | null>(null);
   const [stashes, setStashes] = useState<StashRef[]>([]);
+  // The widest set of labels on one commit, for the column that sizes itself.
+  const refsNeeded = useMemo(() => {
+    const pointedAt = new Set<string>([...branches.map((branch) => branch.target), ...tags.map((tag) => tag.target), ...stashes.map((stash) => stash.target), ...worktrees.map((worktree) => worktree.head), ...(headSha ? [headSha] : [])]);
+    let widest = 0;
+    for (const commit of commits) if (pointedAt.has(commit.id)) widest = Math.max(widest, refsFullWidth(commitRefTags(commit.id, branches, headSha, tags, stashes, worktrees)));
+    return widest;
+  }, [commits, branches, headSha, tags, stashes, worktrees]);
   const [openingWorktree, setOpeningWorktree] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<CommitContextMenu | null>(null);
   const [historyViewport, setHistoryViewport] = useState({ scrollTop: 0, height: 720 });
   const historyGridRef = useRef<HTMLDivElement | null>(null);
   const [relativeDates, setRelativeDates] = useState(() => localStorage.getItem("chrono.history.relativeDates") !== "off");
   const [gridWidth, setGridWidth] = useState(0);
+  const [refsAuto, setRefsAuto] = useState(() => localStorage.getItem(REFS_AUTO_STORAGE) !== "0");
+  const refsAutoRef = useRef(refsAuto);
   // Relative dates ("3 min ago") move on by themselves.
   const [, setClock] = useState(0);
   useEffect(() => {
@@ -593,19 +630,22 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
     return () => { cancelled = true; };
   }, [repositoryPath, commits]);
 
+  const loadedRefsFor = useRef<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     if (!repositoryPath) { setTags([]); setStashes([]); return; }
-    api.refGroups(repositoryPath).then((value) => {
+    // Tags and stashes only: the quick form scans no working tree.
+    api.refGroups(repositoryPath, true).then((value) => {
       if (!cancelled) {
         setTags(value.tags);
         setStashes(value.stashes);
       }
     }).catch(() => {
-      if (!cancelled) { setTags([]); setStashes([]); }
+      if (!cancelled && loadedRefsFor.current !== repositoryPath) { setTags([]); setStashes([]); }
     });
+    loadedRefsFor.current = repositoryPath;
     return () => { cancelled = true; };
-  }, [repositoryPath]);
+  }, [repositoryPath, refreshKey]);
 
   useBack(phone && Boolean(diffFile), () => setDiffFile(null));
   useEffect(() => { if (!showDiff) setDiffFile(null); }, [showDiff]);
@@ -621,9 +661,19 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
   // the list is narrow, SHA, Changes, Author and Date give way (in that
   // order) so the commit message stays readable instead of the row scrolling.
   const { hidden, squeezed } = hiddenHistoryColumns(columns, columns.refs + graphColWidth, gridWidth, showChanges);
+  // The Branch / Tag column widens by itself for the row with the most labels,
+  // using only room the commit text can spare; no other column gives way for it.
+  // Dragging its edge sets a fixed width, a double-click on the edge brings this back.
+  const refsSpare = gridWidth - (columns.refs + graphColWidth + COMMIT_COMFORT + COLUMN_DROP_ORDER.reduce((sum, column) => sum + (!hidden.has(column) ? columns[column] : 0), 0));
+  const refsWidth = refsAuto && !phone && gridWidth > 0 ? autoRefsWidth(columns.refs, refsNeeded, refsSpare) : columns.refs;
+  const resizeRefs = (delta: number) => {
+    if (refsAutoRef.current) { refsAutoRef.current = false; setRefsAuto(false); localStorage.setItem(REFS_AUTO_STORAGE, "0"); resizeColumn("refs", refsWidth - columns.refs + delta); }
+    else resizeColumn("refs", delta);
+  };
+  const resetRefs = () => { refsAutoRef.current = true; setRefsAuto(true); localStorage.removeItem(REFS_AUTO_STORAGE); resetColumn("refs"); };
   const shown = (column: OptionalColumn) => (phone ? column === "author" || column === "date" : !hidden.has(column));
-  const gridTemplate = `${columns.refs}px ${graphColWidth}px minmax(${COMMIT_MIN}px, 1fr)${shown("author") ? ` ${columns.author}px` : ""}${shown("date") ? ` ${columns.date}px` : ""}${shown("changes") ? ` ${columns.changes}px` : ""}${shown("sha") ? ` ${columns.sha}px` : ""}`;
-  const gridMinWidth = columns.refs + graphColWidth + COMMIT_MIN + COLUMN_DROP_ORDER.reduce((sum, column) => sum + (shown(column) ? columns[column] : 0), 0);
+  const gridTemplate = `${refsWidth}px ${graphColWidth}px minmax(${COMMIT_MIN}px, 1fr)${shown("author") ? ` ${columns.author}px` : ""}${shown("date") ? ` ${columns.date}px` : ""}${shown("changes") ? ` ${columns.changes}px` : ""}${shown("sha") ? ` ${columns.sha}px` : ""}`;
+  const gridMinWidth = refsWidth + graphColWidth + COMMIT_MIN + COLUMN_DROP_ORDER.reduce((sum, column) => sum + (shown(column) ? columns[column] : 0), 0);
   // On a phone a row has two lines (phone.css): graph | refs, author, date under the subject.
   const rowStyle = phone ? { gridTemplateColumns: `${phoneGraphWidth}px auto minmax(0, 1fr) auto` } : { gridTemplateColumns: gridTemplate, minWidth: gridMinWidth };
   const contextMenuStyle = contextMenu ? {
@@ -722,6 +772,7 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
             <button type="button" role="menuitem" disabled={actionBusy || !onCommitAction} onClick={() => runContextAction(() => onCommitAction?.("revert", contextMenu.commit))}>Revert</button>
             <button type="button" role="menuitem" disabled={actionBusy || !onCreateBranchAt} onClick={() => runContextAction(() => onCreateBranchAt?.(contextMenu.commit))}>Create branch here</button>
             <button type="button" role="menuitem" disabled={actionBusy || !onCreateTagAt} onClick={() => runContextAction(() => onCreateTagAt?.(contextMenu.commit))}>Create tag here</button>
+            <button type="button" role="menuitem" disabled={actionBusy || !onMoveTagHere || !tags.some((tag) => tag.target !== contextMenu.commit.id)} title="Also: drag a tag from the Branch / Tag column onto a commit" onClick={() => runContextAction(() => onMoveTagHere?.(contextMenu.commit))}>Move a tag here…</button>
             {extraActions.length > 0 && <div className="ux-context-divider" />}
             {extraActions.map((action) => (
               <button key={action.id} type="button" role="menuitem" className={action.danger ? "is-danger" : undefined} disabled={actionBusy || action.disabled} onClick={() => runContextAction(() => action.onSelect(contextMenu.commit))}>{action.label}</button>
@@ -780,7 +831,7 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
 
         <div ref={historyGridRef} className={`ux-commit-grid${showChanges ? " show-changes" : ""}`} aria-label="Commit history list" onScroll={updateHistoryViewport}>
           <div className="ux-commit-grid-header" style={rowStyle}>
-            <span>Branch / Tag<ColumnGrip label="Resize branch and tag column" onDelta={(delta) => resizeColumn("refs", delta)} onReset={() => resetColumn("refs")} /></span>
+            <span>Branch / Tag<ColumnGrip label="Resize branch and tag column" onDelta={resizeRefs} onReset={resetRefs} /></span>
             <span>Graph<ColumnGrip label="Resize graph column" onDelta={(delta) => applyGraphWidth(graphColWidth + delta)} onReset={() => applyGraphWidth(0)} /></span>
             {/* Commit fills the free space, so its edge moves the Author column's left side. */}
             <span>Commit<ColumnGrip label="Resize commit column" onDelta={(delta) => resizeColumn("author", -delta)} onReset={() => resetColumn("author")} /></span>
@@ -831,8 +882,23 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
               return (
                 <div
                   key={commit.id}
-                  className={`ux-commit-row${item.isMerge ? " is-merge" : ""}${isSelected ? " is-selected" : ""}${compareWith?.id === commit.id ? " is-compared" : ""}${isDimmed ? " is-dimmed" : ""}`}
-                  style={rowStyle}
+                  className={`ux-commit-row${item.isMerge ? " is-merge" : ""}${isSelected ? " is-selected" : ""}${compareWith?.id === commit.id ? " is-compared" : ""}${isDimmed ? " is-dimmed" : ""}${tagDropRow === commit.id ? " is-tag-drop" : ""}`}
+                  style={{ ...rowStyle, ["--lane" as string]: item.color }}
+                  onDragOver={canMoveTags ? (event) => {
+                    if (!event.dataTransfer.types.includes(TAG_DRAG_TYPE)) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "move";
+                    if (tagDropRow !== commit.id) setTagDropRow(commit.id);
+                  } : undefined}
+                  onDragLeave={canMoveTags ? (event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setTagDropRow((current) => (current === commit.id ? null : current)); } : undefined}
+                  onDrop={canMoveTags ? (event) => {
+                    const name = event.dataTransfer.getData(TAG_DRAG_TYPE);
+                    setTagDropRow(null);
+                    if (!name) return;
+                    event.preventDefault();
+                    if (tags.some((tag) => tag.name === name && tag.target === commit.id)) return; // dropped where it already is
+                    void onMoveTag!(name, commit);
+                  } : undefined}
                   role="button"
                   tabIndex={0}
                   aria-pressed={isSelected}
@@ -847,6 +913,11 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
                     setCompareFile(null);
                     onSelect(commit);
                   }}
+                  onDoubleClick={onCheckoutCommit && !phone ? (event) => {
+                    if (actionBusy || (event.target as HTMLElement).closest("button, a, input, .ux-graph-resize")) return;
+                    window.getSelection()?.removeAllRanges();
+                    void onCheckoutCommit(commit, refTags);
+                  } : undefined}
                   onContextMenu={(event) => {
                     event.preventDefault();
                     if (!phone) onSelect(commit); // there it would open the commit's page
@@ -860,9 +931,9 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
                     }
                   }}
                 >
-                  <RefTagCell tags={refTags} color={item.color} onCheckout={onCheckoutRef && !actionBusy ? (tag) => void onCheckoutRef(tag) : undefined} />
+                  <RefTagCell tags={refTags} color={item.color} width={phone ? Math.round(window.innerWidth * 0.46) : refsWidth} onCheckout={onCheckoutRef && !actionBusy ? (tag) => void onCheckoutRef(tag) : undefined} canDragTags={canMoveTags} />
                   <span className={`ux-graph-cell${graphClipped ? " is-clipped" : ""}`} style={{ width: phone ? phoneGraphWidth : graphColWidth }} aria-label={item.isMerge ? `${commit.parents.length} parents` : "Commit"}>
-                    <RowGraph item={item} isHead={isHead} highlight={highlight} hasRefs={refTags.length > 0} svgWidth={graphWidthPx} rowH={rowH} />
+                    <RowGraph item={item} isHead={isHead} highlight={highlight} hasRefs={refTags.length > 0} svgWidth={graphWidthPx} rowH={rowH} bandWidth={phone ? phoneGraphWidth : graphColWidth} />
                     <span
                       className="ux-graph-resize"
                       title="Drag to resize the graph column (or use ←/→)"
@@ -927,6 +998,7 @@ export function CommitGraph({ repositoryPath, commits, branches, headSha, select
             <button type="button" className="ux-button compact" aria-label="More commit actions" title="More commit actions (also on right-click in the graph)" onClick={(event) => fileMenu.open(event, [
               { id: "copy", label: "Copy SHA", icon: "copy", disabled: !onCopyCommit, onSelect: () => { if (onCopyCommit) void onCopyCommit(selected.id); } },
               { id: "tag", label: "Create tag here…", icon: "tag", disabled: actionBusy || !onCreateTagAt, onSelect: () => { if (onCreateTagAt) void onCreateTagAt(selected); } },
+              { id: "move-tag", label: "Move a tag here…", icon: "tag", disabled: actionBusy || !onMoveTagHere || !tags.some((tag) => tag.target !== selected.id), onSelect: () => { if (onMoveTagHere) void onMoveTagHere(selected); } },
               { kind: "separator", id: "s" },
               { id: "soft", label: "Reset soft to here — keep changes staged", disabled: actionBusy || !onResetTo, onSelect: () => { if (onResetTo) void onResetTo(selected, "soft"); } },
               { id: "mixed", label: "Reset mixed to here — keep working copy", disabled: actionBusy || !onResetTo, onSelect: () => { if (onResetTo) void onResetTo(selected, "mixed"); } },

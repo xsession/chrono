@@ -23,16 +23,27 @@ import type { CommitRecord } from "./types";
 
 // Lane colours are CSS variables (defined in gk.css) so Settings → Display can
 // swap in a colour-blind-safe palette without re-laying out the graph.
+// One colour per column, in the order of the colour wheel: the first column is
+// always the same colour, the one beside it the next, and so on. A line keeps
+// the colour of the column it runs in, so the picture stays the same while
+// branches come and go.
 export const GRAPH_COLORS = [
-  "var(--lane-0, #4f9cf9)", // blue
-  "var(--lane-1, #70c58f)", // green
-  "var(--lane-2, #d88ae6)", // purple
-  "var(--lane-3, #e1a667)", // orange
-  "var(--lane-4, #67c4cd)", // teal
-  "var(--lane-5, #e06c75)", // red
-  "var(--lane-6, #c3a15f)", // gold
-  "var(--lane-7, #98c379)", // light green
+  "var(--lane-0, #2fb4d8)", // cyan
+  "var(--lane-1, #4d8df6)", // blue
+  "var(--lane-2, #9a6ff0)", // violet
+  "var(--lane-3, #cf63d6)", // magenta
+  "var(--lane-4, #ec5f8e)", // pink
+  "var(--lane-5, #ee6b58)", // red
+  "var(--lane-6, #f09a48)", // orange
+  "var(--lane-7, #e2c348)", // yellow
+  "var(--lane-8, #8bcd58)", // green
+  "var(--lane-9, #3ecb9c)", // teal
 ];
+
+/** The colour of a column. */
+export function laneColor(lane: number): string {
+  return GRAPH_COLORS[((lane % GRAPH_COLORS.length) + GRAPH_COLORS.length) % GRAPH_COLORS.length];
+}
 
 export const LANE_W = 26;
 export const LANE_PAD = 16;
@@ -328,6 +339,17 @@ export function layoutGraph(commits: CommitRecord[]): GraphLayout {
     visThrough[item.visRow] = item.through.map((t) => t.lane);
   }
 
+  // Colours by column. Up to here a colour only told the lines of one column
+  // apart (a lane freed and taken again in the same row); what is drawn is
+  // the colour of the column a line runs down: a line that bends into a node
+  // from another column, or leaves it for one, has that other column's colour.
+  for (const item of items) {
+    item.color = laneColor(item.lane);
+    for (const line of item.through) line.color = laneColor(line.lane);
+    for (const segment of item.top) segment.color = laneColor(segment.from);
+    for (const segment of item.bottom) segment.color = laneColor(segment.to);
+  }
+
   // `items` is already in visRow (display) order from the loop above.
   for (const depthInfo of depths) depthInfo.items.sort((a, b) => a.lane - b.lane);
 
@@ -425,6 +447,43 @@ export function commitRefTags(
   }
   out.sort((a, b) => a.order - b.order || a.tag.name.localeCompare(b.tag.name));
   return out.map((entry) => entry.tag);
+}
+
+/** How wide a ref's pill is when nothing is cut off, in pixels (11px text). */
+export function refPillWidth(tag: RefTag): number {
+  return 32 + Math.ceil(tag.name.length * (tag.current ? 6.9 : 6.4)) + (tag.kind === "branch" && tag.local ? 12 : 0) + (tag.remotes.length > 0 ? 16 : 0);
+}
+
+/** How many of the refs fit side by side in `width`: all of them when there is
+ *  room, else as many as leave space for the "+n" that stands for the rest.
+ *  The first one is always shown (its name is cut short when it must be). */
+export function refsThatFit(tags: RefTag[], width: number): number {
+  const GAP = 4, MORE = 30, LINE = 10; // between pills, the "+n", the line on to the node
+  const room = width - 6 - LINE;
+  let used = 0;
+  let count = 0;
+  for (const tag of tags) {
+    const next = used + (count ? GAP : 0) + refPillWidth(tag);
+    const rest = tags.length - count - 1;
+    if (count > 0 && next + (rest ? GAP + MORE : 0) > room) break;
+    used = next;
+    count += 1;
+  }
+  return Math.max(1, count);
+}
+
+/** The column width at which all of these refs are shown in full. */
+export function refsFullWidth(tags: RefTag[]): number {
+  if (!tags.length) return 0;
+  return tags.reduce((sum, tag) => sum + refPillWidth(tag), 0) + (tags.length - 1) * 4 + 16;
+}
+
+/** The width of the Branch / Tag column when it sizes itself: wide enough for
+ *  the row with the most labels, as far as `spare` room allows, and never
+ *  narrower than `base` (the width it has otherwise). */
+export function autoRefsWidth(base: number, needed: number, spare: number, max = 560): number {
+  if (needed <= base || spare <= 0) return base;
+  return Math.round(Math.min(needed, base + spare, Math.max(base, max)));
 }
 
 /** One-line description of a tag for tooltips and screen readers. */

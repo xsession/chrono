@@ -1,7 +1,7 @@
 // Issue #20: line diffs for the merge center.
 import assert from "node:assert/strict";
 import { parseConflictBlocks, replaceConflictBlock } from "../src/conflictMarkers.ts";
-import { pickRows, pickedText, baseMarks, changedSpan, diffLines, resultOrigins, sideMarks, splitLines } from "../src/mergeView.ts";
+import { conflictPlaces, emptyHistory, recordChange, stepHistory, pickRows, pickedText, baseMarks, changedSpan, diffLines, resultOrigins, sideMarks, splitLines } from "../src/mergeView.ts";
 
 let checks = 0;
 const eq = (actual: unknown, expected: unknown, message: string) => { assert.deepEqual(actual, expected, message); checks += 1; console.log(`  ok  ${message}`); };
@@ -76,4 +76,36 @@ console.log(`merge view: ${checks} checks passed`);
   ]);
   assert.deepEqual(spans, [null, { from: 16, to: 18 }, null, { from: 16, to: 18 }, null, null]);
   console.log("  ok  diff views mark changed characters of paired lines, not unrelated ones");
+
+// Where a conflict sits in each of the three versions, so every pane can show it.
+{
+  const b = splitLines("a\nb\nc\nd\ne\nf\ng\n");
+  const ours = splitLines("a\nB1\nB2\nc\nd\ne\ng\n");        // changed b into two lines, deleted f
+  const theirs = splitLines("top\na\nb-theirs\nc\nd\ne\nF\ng\n"); // added a line on top, changed b and f
+  const merged = splitLines("top\na\n<<<<<<< ours\nB1\nB2\n=======\nb-theirs\n>>>>>>> theirs\nc\nd\ne\n<<<<<<< ours\n=======\nF\n>>>>>>> theirs\ng\n");
+  const places = conflictPlaces(b, ours, theirs, merged);
+  eq(places.length, 2, "both conflicts of the text are found");
+  eq(places[0], { result: { from: 2, to: 8 }, base: { from: 1, to: 2 }, current: { from: 1, to: 3 }, incoming: { from: 2, to: 3 } }, "a conflict's lines in the result, the base, yours and theirs");
+  eq(places[1].current, { from: 6, to: 6 }, "a side that deleted the lines gets the place they were at");
+  eq([places[1].base, places[1].incoming], [{ from: 5, to: 6 }, { from: 6, to: 7 }], "and the other versions their one line");
+  eq(conflictPlaces(b, ours, theirs, splitLines("a\nb\n")), [], "a text without conflicts has no places");
+  eq(conflictPlaces(b, ours, theirs, splitLines("a\n<<<<<<< ours\nx\n")), [], "an unfinished marker is not a conflict");
+}
+
+// Undo history: commands are one step each, quick typing is one step in all.
+{
+  const history = emptyHistory();
+  recordChange(history, "v0", false, 1000);            // a command: v0 -> v1
+  recordChange(history, "v1", true, 2000);             // typing starts: v1 -> v1a
+  recordChange(history, "v1a", true, 2300);            // still typing: v1a -> v1ab
+  recordChange(history, "v1ab", true, 5000);           // typing after a pause: v1ab -> v2
+  eq(history.past, ["v0", "v1", "v1ab"], "typing without a pause is one undo step");
+  eq(stepHistory(history, "v2", "undo"), "v1ab", "undo goes one step back");
+  eq(stepHistory(history, "v1ab", "undo"), "v1", "and back over the whole typing run");
+  eq(stepHistory(history, "v1", "redo"), "v1ab", "redo goes forward again");
+  recordChange(history, "v1ab", false, 9000);
+  eq(stepHistory(history, "x", "redo"), null, "a new change drops what could be redone");
+  eq(stepHistory(emptyHistory(), "x", "undo"), null, "nothing to undo at the start");
+}
+
 }

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { api } from "../../api";
 import type { SubmoduleAction, SubmoduleBulkAction, SubmoduleBulkResult, SubmoduleForeachResult, SubmoduleNode, SubmoduleTree } from "../../types";
 import { SubmoduleMindMap } from "./SubmoduleMindMap";
 import { DetachedFixDialog, detachedNodes } from "./DetachedFixDialog";
+import { SubmoduleIntegrateDialog } from "./SubmoduleIntegrateDialog";
 import { Icon } from "../Icon";
 import { useContextMenu, type MenuItem } from "../ContextMenu";
 import { askConfirm, askFields, askText } from "../DialogHost";
@@ -127,6 +128,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
   const [working, setWorking] = useState<string | null>(null);
   const [manifest, setManifest] = useState<string | null>(null);
   const [fixDetachedFor, setFixDetachedFor] = useState<string[] | null>(null);
+  const [integrateFor, setIntegrateFor] = useState<string[] | null>(null);
   const menu = useContextMenu();
   const switchMode = (next: Mode) => { setMode(next); localStorage.setItem(MODE_KEY, next); };
 
@@ -247,10 +249,25 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
     }
   };
 
-  const pick = (path: string | null, additive: boolean) => {
+  // Where a Shift+click range starts: the row picked last.
+  const anchor = useRef<string | null>(null);
+  /** `additive`: Ctrl+click or a checkbox toggles this one. `range`: Shift+click
+   *  adds every row from the one picked last to this one, as listed. */
+  const pick = (path: string | null, additive: boolean, range = false) => {
     if (!path) { if (!additive) setSelected(null); return; }
     setSelected(path);
-    if (additive) setPicked((current) => { const next = new Set(current); if (next.has(path)) next.delete(path); else next.add(path); return next; });
+    const order = rows.map((node) => node.path);
+    const from = range && anchor.current ? order.indexOf(anchor.current) : -1;
+    const to = order.indexOf(path);
+    if (range && from >= 0 && to >= 0) {
+      const between = order.slice(Math.min(from, to), Math.max(from, to) + 1);
+      setPicked((current) => new Set([...current, ...between]));
+      return; // the range keeps its start, so that it can be made longer or shorter
+    }
+    if (additive || range) {
+      anchor.current = path;
+      setPicked((current) => { const next = new Set(current); if (next.has(path) && !range) next.delete(path); else next.add(path); return next; });
+    } else anchor.current = path;
   };
 
   const nodeMenu = (event: ReactMouseEvent, node: SubmoduleNode) => {
@@ -258,6 +275,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
     const initialized = node.state !== "uninitialized";
     const items: MenuItem[] = [
       { id: "open", label: "Open in new tab", icon: "external", disabled: !initialized, onSelect: () => onOpenRepository(absolute) },
+      { id: "integrate", label: picked.size > 1 && picked.has(node.path) ? `Merge / rebase a branch in the ${picked.size} selected…` : "Merge / rebase a branch…", icon: "merge", disabled: busy || !initialized, onSelect: () => setIntegrateFor(picked.size > 1 && picked.has(node.path) ? [...picked] : [node.path]) },
       { id: "terminal", label: "Open terminal here", icon: "terminal", disabled: !initialized || !onOpenTerminal, onSelect: () => onOpenTerminal?.(absolute) },
       { kind: "separator", id: "s1" },
       initialized
@@ -352,21 +370,21 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
 
       {tree && tree.nodes.length > 0 && (
         <div className={`sm-bulk${picked.size ? " has-picked" : ""}`} role="toolbar" aria-label="Bulk actions">
-          {picked.size ? <strong>{picked.size} selected</strong> : <span className="sm-bulk-hint">Select submodules (checkboxes, Ctrl/Shift+click, or right-click › Select with nested) to act on many at once</span>}
+          {picked.size ? <strong>{picked.size} selected</strong> : <span className="sm-bulk-hint" title="Also: the checkboxes, and right-click › Select with nested">Ctrl+click to select several, Shift+click for a range</span>}
           <span className="sm-bulk-pickers">
             <button type="button" className="gk-link-button" onClick={() => setPicked(new Set((tree.nodes).filter(passes).map((node) => node.path)))}>Select {filter === "all" && !needle ? "all" : "shown"}</button>
             <button type="button" className="gk-link-button" disabled={!attention} onClick={() => setPicked(new Set(tree.nodes.filter(needsAttention).map((node) => node.path)))}>Select needing attention</button>
             {picked.size > 0 && <button type="button" className="gk-link-button" onClick={() => setPicked(new Set())}>Clear</button>}
           </span>
-          {picked.size > 0 && (
-            <span className="sm-bulk-actions">
+          {/* Always there, so that picking the first one does not move the rows under the pointer. */}
+          <span className="sm-bulk-actions">
               {BULK.map((entry) => (
-                <button key={entry.action} type="button" className="ux-button compact" disabled={busy || working !== null} title={entry.title} onClick={() => void bulk(entry.action, [...picked], `${entry.label} (${picked.size})`)}>{entry.label}</button>
+                <button key={entry.action} type="button" className="ux-button compact" disabled={busy || working !== null || picked.size === 0} title={entry.title} onClick={() => void bulk(entry.action, [...picked], `${entry.label} (${picked.size})`)}>{entry.label}</button>
               ))}
-              <button type="button" className="ux-button compact" disabled={busy || working !== null} onClick={() => void foreach([...picked])} title="Run a shell command in every selected submodule">Run command…</button>
-              <button type="button" className="ux-button compact" disabled={busy || working !== null} onClick={() => setFixDetachedFor([...picked])} title="Put the selected detached submodules back on their branches, with a preview">Fix detached…</button>
-            </span>
-          )}
+              <button type="button" className="ux-button compact" disabled={busy || working !== null || picked.size === 0} onClick={() => void foreach([...picked])} title="Run a shell command in every selected submodule">Run command…</button>
+              <button type="button" className="ux-button compact" disabled={busy || working !== null || picked.size === 0} onClick={() => setIntegrateFor([...picked])} title="Merge a branch into the main line, or rebase it, in every selected submodule at once, with a preview">Merge / rebase…</button>
+              <button type="button" className="ux-button compact" disabled={busy || working !== null || picked.size === 0} onClick={() => setFixDetachedFor([...picked])} title="Put the selected detached submodules back on their branches, with a preview">Fix detached…</button>
+          </span>
           {working && <span className="sm-working"><i className="ux-spinner" />{working}…</span>}
         </div>
       )}
@@ -402,8 +420,11 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
                     aria-level={node.depth + 1}
                     aria-expanded={node.children ? isOpen : undefined}
                     tabIndex={0}
-                    className={`sm-row${selected === node.path ? " is-selected" : ""}${passes(node) ? "" : " is-context"}`}
-                    onClick={(event) => pick(node.path, event.ctrlKey || event.metaKey || event.shiftKey)}
+                    className={`sm-row${selected === node.path ? " is-selected" : ""}${picked.has(node.path) ? " is-picked" : ""}${passes(node) ? "" : " is-context"}`}
+                    aria-selected={picked.has(node.path)}
+                    // Ctrl and Shift clicks select rows, not their text.
+                    onMouseDown={(event) => { if (event.ctrlKey || event.metaKey || event.shiftKey) event.preventDefault(); }}
+                    onClick={(event) => pick(node.path, event.ctrlKey || event.metaKey, event.shiftKey)}
                     onDoubleClick={() => node.state !== "uninitialized" && onOpenRepository(join(tree.root, node.path))}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && node.state !== "uninitialized") onOpenRepository(join(tree.root, node.path));
@@ -515,6 +536,7 @@ export function SubmoduleMap({ repositoryPath, forks, refreshKey, busy, run, onO
         </div>
       )}
       {menu.element}
+      {integrateFor && tree && <SubmoduleIntegrateDialog repositoryPath={repositoryPath} targets={integrateFor} onOpen={(target) => onOpenRepository(join(tree.root, target))} onClose={(changed) => { setIntegrateFor(null); if (changed) void run("Merge or rebase in submodules", async () => undefined).then(() => load()); }} />}
       {fixDetachedFor && <DetachedFixDialog repositoryPath={repositoryPath} targets={fixDetachedFor} onClose={(changed) => { setFixDetachedFor(null); if (changed) void run("Fix detached HEADs", async () => undefined).then(() => load()); }} />}
     </section>
   );

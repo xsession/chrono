@@ -227,3 +227,74 @@ export function pickRows(current: string, incoming: string, incomingFirst = fals
 export function pickedText(rows: PickRow[], picked: ReadonlySet<PickRow>): string {
   return rows.filter((row) => picked.has(row)).map((row) => row.text).join("");
 }
+
+/** Lines `from` up to (not including) `to`. Empty when a side has nothing there. */
+export type LineRange = { from: number; to: number };
+
+/** Where one conflict of the merged text sits: its lines in the text itself
+ *  (markers included) and the lines it stands for in each of the three versions. */
+export type ConflictPlace = { result: LineRange; base: LineRange; current: LineRange; incoming: LineRange };
+
+/** Finds every conflict of `result` in the three versions, so all panes can
+ *  show the same spot. Each version is lined up with the text around the
+ *  conflict: the nearest unchanged line above and below it. */
+export function conflictPlaces(base: string[], current: string[], incoming: string[], result: string[]): ConflictPlace[] {
+  const blocks: LineRange[] = [];
+  let open = -1;
+  let middle = false;
+  result.forEach((line, index) => {
+    if (line.startsWith("<<<<<<<")) { open = index; middle = false; }
+    else if (open >= 0 && line.startsWith("=======")) middle = true;
+    else if (open >= 0 && middle && line.startsWith(">>>>>>>")) { blocks.push({ from: open, to: index + 1 }); open = -1; }
+  });
+  if (!blocks.length) return [];
+  const inBlock = new Uint8Array(result.length);
+  for (const block of blocks) inBlock.fill(1, block.from, block.to);
+  // For each version: the line of it that every line of the text outside a conflict is.
+  const mapped = (side: string[]) => {
+    const lines = new Int32Array(result.length).fill(-1);
+    for (const op of diffLines(side, result)) if (op.kind === "equal" && !inBlock[op.b]) lines[op.b] = op.a;
+    return lines;
+  };
+  const maps = { base: mapped(base), current: mapped(current), incoming: mapped(incoming) };
+  const sizes = { base: base.length, current: current.length, incoming: incoming.length };
+  const range = (side: "base" | "current" | "incoming", block: LineRange): LineRange => {
+    const lines = maps[side];
+    let from = 0;
+    for (let index = block.from - 1; index >= 0; index--) if (lines[index] >= 0) { from = lines[index] + 1; break; }
+    let to = sizes[side];
+    for (let index = block.to; index < result.length; index++) if (lines[index] >= 0) { to = lines[index]; break; }
+    return { from, to: Math.max(from, to) };
+  };
+  return blocks.map((block) => ({ result: block, base: range("base", block), current: range("current", block), incoming: range("incoming", block) }));
+}
+
+/** Undo history for a text that changes both by typing and by commands.
+ *  Typing within a short time counts as one step. */
+export type TextHistory = { past: string[]; future: string[]; typedAt: number };
+
+export const emptyHistory = (): TextHistory => ({ past: [], future: [], typedAt: 0 });
+
+const HISTORY_STEPS = 200;
+const TYPING_PAUSE = 700;
+
+/** Records that the text is about to change from `before`. */
+export function recordChange(history: TextHistory, before: string, typing: boolean, now: number): void {
+  const joined = typing && history.typedAt > 0 && now - history.typedAt < TYPING_PAUSE && history.past.length > 0;
+  if (!joined) {
+    history.past.push(before);
+    if (history.past.length > HISTORY_STEPS) history.past.shift();
+  }
+  history.typedAt = typing ? now : 0;
+  history.future = [];
+}
+
+/** The text one step back (or forward), or null when there is none. */
+export function stepHistory(history: TextHistory, now: string, direction: "undo" | "redo"): string | null {
+  const [from, to] = direction === "undo" ? [history.past, history.future] : [history.future, history.past];
+  const text = from.pop();
+  if (text === undefined) return null;
+  to.push(now);
+  history.typedAt = 0;
+  return text;
+}

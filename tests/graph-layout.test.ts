@@ -3,10 +3,11 @@
 import { strict as assert } from "node:assert";
 import {
   layoutGraph, LANE_W, LANE_PAD, ROW_H, laneX, graphWidth,
-  GRAPH_COLORS, firstParentChain, unionIds,
-  commitRefTags, describeRefTag, authorInitials, authorHue,
+  GRAPH_COLORS, laneColor, firstParentChain, unionIds,
+  commitRefTags, describeRefTag, refsThatFit, refPillWidth, refsFullWidth, autoRefsWidth, authorInitials, authorHue,
 } from "../src/graph.ts";
 import type { CommitRecord } from "../src/types.ts";
+import type { RefTag } from "../src/graph.ts";
 
 let counter = 0;
 const c = (id: string, ...parents: string[]): CommitRecord => ({
@@ -160,9 +161,9 @@ function rowOf(result, id: string) {
   assert.equal(graphWidth(5), 16 * 2 + 4 * 26, "beyond the clamp");
 }
 
-// 9. FIFO recycled colors: even with 12 concurrent branches (far beyond the
-//    8-color palette) every rendered color stays inside GRAPH_COLORS, and a
-//    linear chain keeps one color for its whole length.
+// 9. Colours by column: a node, and every line, has the colour of the column
+//    it is in (a bend has the colour of the column it runs down), also with
+//    more branches than the palette has colours; a linear chain keeps one.
 {
   const commits: CommitRecord[] = [c("tip", "trunk0")];
   for (let i = 0; i < 12; i += 1) commits.push(c(`branch${i}`, "root"));
@@ -174,7 +175,12 @@ function rowOf(result, id: string) {
     seen.add(item.color);
     for (const seg of [...item.top, ...item.bottom]) assert.ok(palette.has(seg.color), "segment color in palette");
     for (const line of item.through) assert.ok(palette.has(line.color), "through color in palette");
+    assert.equal(item.color, laneColor(item.lane), "a node has the colour of its column");
+    for (const line of item.through) assert.equal(line.color, laneColor(line.lane), "a line has the colour of its column");
+    for (const seg of item.top) assert.equal(seg.color, laneColor(seg.from), "a line arriving from another column keeps that column's colour");
+    for (const seg of item.bottom) assert.equal(seg.color, laneColor(seg.to), "a line leaving for another column takes that column's colour");
   }
+  assert.equal(laneColor(0), GRAPH_COLORS[0]); assert.equal(laneColor(GRAPH_COLORS.length), GRAPH_COLORS[0], "the colours repeat after the last one");
   assert.ok(seen.size <= GRAPH_COLORS.length, `<= palette colors in flight, got ${seen.size}`);
   // A 50-commit linear chain: one color, reused forever.
   const chain: CommitRecord[] = [];
@@ -298,6 +304,27 @@ function rowOf(result, id: string) {
   const layout = layoutGraph([...tips, c("base")]);
   const widest = Math.max(...layout.items.map((item) => item.lane));
   assert.ok(layout.laneCount > widest, `laneCount ${layout.laneCount} must cover lane ${widest}`);
+}
+
+// Labels of one commit: all of them when the column has room, else as many as
+// fit beside the "+n" for the rest; the first one always.
+{
+  const tag = (name: string, more: Partial<RefTag> = {}): RefTag => ({ name, kind: "branch", local: true, remotes: [], current: false, ...more });
+  const tags = [tag("main", { current: true, remotes: ["origin/main"] }), tag("release"), tag("v1.2.0", { kind: "tag" })];
+  const all = tags.reduce((sum, one) => sum + refPillWidth(one), 0) + 2 * 4 + 16;
+  assert.equal(refsThatFit(tags, all), 3, "every label is shown when they fit");
+  assert.equal(refsThatFit(tags, all - 20), 2, "one too many: the last gives way to +1");
+  assert.equal(refsThatFit(tags, 160), 1, "a narrow column shows one label and +2");
+  assert.equal(refsThatFit(tags, 10), 1, "the first label is always shown");
+  assert.equal(refsThatFit([tags[0]], 60), 1, "a single label needs no room for +n");
+  // The column that sizes itself: as wide as the labels need, within the spare room.
+  assert.equal(refsThatFit(tags, refsFullWidth(tags)), 3, "at the full width every label is shown");
+  assert.equal(refsFullWidth([]), 0);
+  assert.equal(autoRefsWidth(160, 300, 500), 300, "it grows to what the labels need");
+  assert.equal(autoRefsWidth(160, 300, 60), 220, "but only into spare room");
+  assert.equal(autoRefsWidth(160, 300, 0), 160, "with no room to spare it keeps its width");
+  assert.equal(autoRefsWidth(160, 120, 500), 160, "it never gets narrower than its own width");
+  assert.equal(autoRefsWidth(160, 2000, 5000), 560, "and stops at a sensible maximum");
 }
 
 console.log("graph layout: all assertions passed");

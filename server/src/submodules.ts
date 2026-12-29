@@ -62,7 +62,7 @@ export interface SubmoduleTree {
   superprojects: Array<{ path: string; name: string }>;
 }
 
-async function pool<T, R>(items: T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
+export async function pool<T, R>(items: T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let next = 0;
   const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -567,7 +567,7 @@ export interface SubmoduleBulkResult {
 
 /** Validates targets against the live gitlink list and returns them in
  *  depth order, so parents are updated before their nested submodules. */
-async function resolveTargets(root: string, targets: string[]) {
+export async function resolveTargets(root: string, targets: string[]) {
   const links = await walkGitlinks(root);
   const byPath = new Map(links.map((link) => [link.path, link]));
   const picked = [...new Set(targets)].map((target) => {

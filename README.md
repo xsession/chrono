@@ -162,6 +162,8 @@ The Graph view follows GitKraken's layout:
 - **Undo / Redo** (Ctrl+Z / Ctrl+Y): the server records the effect of each Chrono action on branches and HEAD (commit, checkout, branch create/delete, reset, merge, pull, cherry-pick, revert). Undo restores the previous state, using `reset --soft` for commits and `reset --keep` otherwise. Redo re-applies it. Both refuse to run if the repository was changed outside Chrono in the meantime. The journal is saved to `undo-journal.json` in the config directory, so it survives server restarts.
 - **Compare two commits:** select a commit, then Ctrl+click (⌘+click) another. The right panel lists the files that differ between them and clicking a file shows its diff over the graph.
 - **Author nodes:** each commit node carries the author's initials on a colour derived from their email; merges stay small dots and HEAD has a dashed ring.
+- **Graph colours:** every column of the graph has its own colour, in the order of the colour wheel, and a line keeps the colour of the column it runs in. A band in that colour runs from each node to the commit's text, so a row and its node read as one.
+- **Labels:** a commit shows every branch and tag that points at it when the Branch / Tag column has room, and "+n" for the rest. The column widens by itself for the row with the most labels, using only room the commit text can spare; drag its edge for a fixed width, double-click the edge to let it size itself again.
 - **Branch / Tag column:** the branches and tags pointing at a commit sit on its row as a pill in the lane colour, joined to the node by a line. A local branch and its remote-tracking twin share one pill. Drag the graph column narrower to clip the outer lanes; double-click the grip to fit the graph again.
 
 ## Opening repositories and tabs
@@ -231,6 +233,16 @@ nested several levels deep.
   each submodule with `$sm_path`, `$sha1` and `$toplevel` set. They run one
   nesting level at a time, several at once. Results list per submodule, with
   *Select the ones not done* to retry.
+- **Merge or rebase one branch in many submodules:** *Merge / rebase…* for a
+  selection (or the right-click menu) is for work that lives on the same
+  branch name in several submodules. Pick the branch and where it goes: a
+  branch by name, or *the default branch of each*, which is `main` in one
+  submodule and `master` in another. The preview says for every submodule
+  what will happen: how many commits, fast-forward or merge commit, which
+  files would conflict, or why it is skipped (no such branch, uncommitted
+  changes, an operation in progress). A submodule that conflicts is put back
+  as it was, unless you choose to leave the conflict open and resolve it in
+  that submodule. Optionally the new commits are staged in the superproject.
 - **Submodules stay on their branches.** `git submodule update` always
   leaves a detached HEAD. After every clone, pull with submodules, update,
   *Update all* or *Update to remote*, and before pushing or pulling
@@ -647,6 +659,10 @@ These features come from the roadmap in `reports/Git client feature gap analysis
 - **Safety snapshots:** before Chrono discards, cleans, hard resets, reverts a file, drops a stash or aborts a merge, it copies the uncommitted work (staged, unstaged, untracked, and inside submodules) to `refs/chrono/safety`. A *Restore* button appears right after, and *Safety snapshots* (Recovery & tools, or the command palette) lists the rest. Restoring merges, so it also works after new commits, and asks before replacing newer edits. The newest 50 are kept for up to 30 days and are never pushed. Ignored files and files over 100 MB are not copied. If the copy fails, the action does not run. `git config chrono.safetySnapshots false` turns it off.
 - **Fix-it:** when an action fails for a reason Chrono knows, a dialog explains the cause and offers fixes with their steps, then tries the action again. It covers a push rejected because the remote is ahead, uncommitted or untracked files in the way, a missing upstream, a stale lock file, a shallow history, a missing or refused login (opens Hosting connections), and submodule commits that are on no remote or not at the `.gitmodules` URL. Fixes never force push or delete commits. *Check for problems* (Recovery & tools) looks for the lock, shallow and submodule problems (also submodules left on an older commit after a merge, lock files stuck in nested submodules, and submodules on a detached HEAD; each has one fix for all of them) without waiting for a failure.
 - **Pick lines in a conflict:** besides a whole side or both, *Pick lines…* in the Conflict Center takes single lines from either side. Click, drag or shift-click them, and choose which side comes first; the picked lines are exactly what replaces the conflict.
+- **Moving a tag** — drag a tag from the Branch / Tag column (or from the Tags list on the left) onto another commit in the graph; or right-click a commit and choose *Move a tag here…*; or right-click a tag and choose *Move to HEAD…* / *Move to another commit…*. Chrono asks first. An annotated tag keeps its message (and is signed again if it was signed). The notice after the move offers *Update on origin…*, which shows what the remote has and replaces it only if it is still that.
+- **Double-click to check out** — double-click a commit in the graph to check out the branch on it (Chrono asks which when there are several) or, when no branch is there, the commit itself. Double-clicking a branch or tag label checks that one out.
+- **Working through conflicts:** the Conflict Center works on one conflict at a time. *Conflict 2 of 5* with the arrows (or `Alt+↑` / `Alt+↓`, `F8`) moves between them, and the three versions and the result all jump to the same lines, with line numbers; the three versions also scroll together. `Alt+1` takes yours, `Alt+2` theirs, `Alt+3` both, and *All N: yours / theirs* settles every conflict left in the file. Every choice and edit can be undone (`Ctrl+Z`, `Ctrl+Shift+Z`), and edits you have not staged are kept when you look at another file. *Why it conflicts* lists the commits of each side that changed the file.
+- **Taking a resolution back:** files you resolved stay listed under *Resolved* until the merge or rebase is finished. *Reopen* brings a file's conflict back with Git's markers, and *Start over* does the same for the file you are on. A file changed in your own editor is picked up when you return to Chrono, and when nothing is left the Conflict Center offers *Continue* itself. Listing resolved files needs Git 2.36 or newer.
 - **Conflict solver:** when a merge, rebase or cherry-pick stops, Chrono solves the conflicts that have one answer (*Solve N for me* in the Conflict Center, or Fix-it) and leaves the rest to you.
   - Submodule both sides moved: takes the commit that contains the other, uses a merge that already exists, or merges the two *inside* the submodule, through any number of nested levels. Missing commits are fetched and shallow submodules deepened first.
   - A submodule that went back on one side (a rollback, rewritten history) is never decided for you.
