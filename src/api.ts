@@ -6,7 +6,7 @@ import type {
   CloneRequest,
   CommandResult,
   ConflictFileDetail,
-  ConflictHistory,
+  ConflictHistory, ConflictSuggestion,
   ConflictFileSummary,
   ConflictResolutionRequest,
   ConflictResolutionResult,
@@ -296,7 +296,7 @@ const REMEMBERED_ROUTES = new Set([
 ]);
 // Routes outside READ_ROUTES that change nothing in a repository either.
 const OTHER_READS = new Set([
-  "repository_wait_change", "conflict_detail", "git_log", "draft_commit_message", "tag_remote_state", "lfs_status", "lfs_check", "lfs_locks",
+  "repository_wait_change", "conflict_detail", "conflict_suggest", "git_log", "draft_commit_message", "tag_remote_state", "lfs_status", "lfs_check", "lfs_locks",
   "submodule_removal_check", "submodule_push_check", "submodule_manifest", "landscape_scan", "landscape_history",
   "superproject_chain", "repository_trust", "list_folders", "explorer_list", "resolve_shell_paths", "explorer_properties",
   "explorer_diff_files", "explorer_diff_previous", "explorer_file_sides", "signing_config", "perf_status", "hooks_list", "hook_steps",
@@ -514,6 +514,9 @@ export const api = {
   resolvedConflicts: (path: string) => invoke<string[]>("conflict_resolved", { path }),
   /** The commits of each side that changed the file. */
   conflictHistory: (path: string, file: string) => invoke<ConflictHistory>("conflict_history", { path, file }),
+  /** Asks the AI assistant how to resolve one conflict; nothing is written. */
+  suggestConflict: (path: string, file: string, request: { current: string; incoming: string; base: string | null; before: string; after: string; currentLabel: string; incomingLabel: string }) =>
+    invoke<ConflictSuggestion>("conflict_suggest", { path, file, ...request }),
   /** Brings a conflict back with Git's markers (start over, or undo a resolution). */
   reopenConflict: (path: string, file: string) => invoke<void>("conflict_reopen", { path, file }),
   conflictDetail: (path: string, file: string) => invoke<ConflictFileDetail>("conflict_detail", { path, file }),

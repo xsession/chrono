@@ -1,7 +1,7 @@
 // Issue #20: line diffs for the merge center.
 import assert from "node:assert/strict";
 import { parseConflictBlocks, replaceConflictBlock } from "../src/conflictMarkers.ts";
-import { conflictPlaces, emptyHistory, recordChange, stepHistory, pickRows, pickedText, baseMarks, changedSpan, diffLines, resultOrigins, sideMarks, splitLines } from "../src/mergeView.ts";
+import { pickLine, lineSigns, pairLines, linkChunks, mapLine, spliceLines, conflictPlaces, emptyHistory, recordChange, stepHistory, pickRows, pickedText, baseMarks, changedSpan, diffLines, resultOrigins, sideMarks, splitLines } from "../src/mergeView.ts";
 
 let checks = 0;
 const eq = (actual: unknown, expected: unknown, message: string) => { assert.deepEqual(actual, expected, message); checks += 1; console.log(`  ok  ${message}`); };
@@ -106,6 +106,90 @@ console.log(`merge view: ${checks} checks passed`);
   recordChange(history, "v1ab", false, 9000);
   eq(stepHistory(history, "x", "redo"), null, "a new change drops what could be redone");
   eq(stepHistory(emptyHistory(), "x", "undo"), null, "nothing to undo at the start");
+}
+
+// Side by side: a side lined up with the result, chunk by chunk.
+{
+  const ours = splitLines("a\nB1\nB2\nc\nd\ne\ng\n");
+  const theirs = splitLines("top\na\nb-theirs\nc\nd\ne\nF\ng\n");
+  const merged = splitLines("top\na\n<<<<<<< ours\nB1\nB2\n=======\nb-theirs\n>>>>>>> theirs\nc\nd\ne\n<<<<<<< ours\n=======\nF\n>>>>>>> theirs\ng\n");
+  const left = linkChunks(ours, merged);
+  eq(left, [
+    { side: { from: 0, to: 0 }, result: { from: 0, to: 1 }, conflicts: [] },
+    { side: { from: 1, to: 3 }, result: { from: 2, to: 8 }, conflicts: [0] },
+    { side: { from: 6, to: 6 }, result: { from: 11, to: 15 }, conflicts: [1] },
+  ], "yours next to the result: theirs' added line, then both conflicts with their marker blocks whole");
+  const right = linkChunks(theirs, merged);
+  eq(right.map((chunk) => [chunk.side, chunk.conflicts]), [[{ from: 2, to: 3 }, [0]], [{ from: 6, to: 7 }, [1]]], "theirs next to the result: only the conflicts differ");
+  // A side's own lines repeated inside the block do not pair with it.
+  eq(linkChunks(["x", "y"], splitLines("<<<<<<< a\nx\ny\n=======\nz\n>>>>>>> b\n")), [{ side: { from: 0, to: 2 }, result: { from: 0, to: 6 }, conflicts: [0] }], "a block is one unit");
+  // Resolved: taking yours leaves a difference on theirs' side only.
+  const taken = splitLines("top\na\nB1\nB2\nc\nd\ne\ng\n");
+  eq(linkChunks(ours, taken), [{ side: { from: 0, to: 0 }, result: { from: 0, to: 1 }, conflicts: [] }], "after taking yours, yours differs only where theirs added a line");
+  eq(linkChunks(theirs, taken).map((chunk) => chunk.result), [{ from: 2, to: 4 }, { from: 7, to: 7 }], "and theirs differs where yours was taken");
+  eq(linkChunks(ours, ours), [], "equal texts have no chunks");
+  // Scrolling: lines map across chunks of unequal size.
+  eq([mapLine(left, 0, "result"), mapLine(left, 1, "result"), mapLine(left, 2, "result"), mapLine(left, 3, "result"), mapLine(left, 6, "result")], [1, 2, 5, 8, 15], "a line of yours to the line of the result next to it");
+  eq([mapLine(left, 0, "side"), mapLine(left, 1, "side"), mapLine(left, 5, "side"), mapLine(left, 8, "side"), mapLine(left, 15, "side")], [0, 0, 2, 3, 6], "and back");
+  eq(mapLine([], 7, "result"), 7, "without chunks a line maps to itself");
+}
+
+// Pushing a chunk of a side into the result.
+{
+  const text = "a\nb\nc\n";
+  eq(spliceLines(text, { from: 1, to: 2 }, ["X", "Y"], "replace"), "a\nX\nY\nc\n", "replace lines of the result with the side's");
+  eq(spliceLines(text, { from: 1, to: 2 }, ["X"], "add"), "a\nb\nX\nc\n", "add the side's lines below");
+  eq(spliceLines(text, { from: 1, to: 2 }, [], "replace"), "a\nc\n", "an empty side removes the lines");
+  eq(spliceLines(text, { from: 3, to: 3 }, ["Z"], "replace"), "a\nb\nc\nZ\n", "insert at the end");
+  eq(spliceLines(text, { from: 0, to: 0 }, ["Z"], "replace"), "Z\na\nb\nc\n", "insert at the start");
+  eq(spliceLines("a\r\nb\r\n", { from: 1, to: 2 }, ["X"], "replace"), "a\r\nX\r\n", "Windows line endings are kept");
+  eq(spliceLines("a\nb", { from: 1, to: 2 }, ["X"], "replace"), "a\nX", "a file without a final newline stays that way");
+  eq(spliceLines("a\nb", { from: 2, to: 2 }, ["X"], "add"), "a\nb\nX", "adding after a last line without newline");
+  eq(spliceLines("", { from: 0, to: 0 }, ["X"], "replace"), "X\n", "into an empty text");
+}
+
+// Line by line: which lines of a side can be added to the result, which taken out.
+{
+  const ours = splitLines("a\nA1\nA2\nz\n");
+  const theirs = splitLines("a\nB1\nz\n");
+  const signsFor = (text: string) => {
+    const result = splitLines(text);
+    const left = linkChunks(ours, result);
+    const right = linkChunks(theirs, result);
+    return [lineSigns(ours.length, left, pairLines(ours, result), right, result.length), lineSigns(theirs.length, right, pairLines(theirs, result), left, result.length)];
+  };
+  eq(signsFor("a\n<<<<<<< o\nA1\nA2\n=======\nB1\n>>>>>>> t\nz\n"), [["none", "add", "add", "none"], ["none", "add", "none"]], "in an open conflict every line of both sides can be added");
+  eq(signsFor("a\nA2\nz\n"), [["none", "add", "remove", "none"], ["none", "add", "none"]], "a line that was added can be taken out again; the rest can still be added");
+  eq(signsFor("a\nA1\nA2\nB1\nz\n"), [["none", "remove", "remove", "none"], ["none", "remove", "none"]], "with both sides in, every line can be taken out");
+  eq(signsFor("a\nz\n"), [["none", "add", "add", "none"], ["none", "add", "none"]], "with nothing in, every line can be added");
+  eq([...pairLines(ours, splitLines("a\n<<<<<<< o\nA1\nA2\n=======\nB1\n>>>>>>> t\nz\n"))], [0, -1, -1, 7], "lines inside a conflict block pair with nothing");
+}
+
+// Clicking the signs: building a resolution line by line.
+{
+  const ours = splitLines("a\nA1\nA2\nz\n");
+  const theirs = splitLines("a\nB1\nB2\nz\n");
+  const click = (text: string, where: "left" | "right", line: number) => {
+    const side = where === "left" ? ours : theirs;
+    const result = splitLines(text);
+    const mine = linkChunks(side, result);
+    const pairs = pairLines(side, result);
+    const sign = lineSigns(side.length, mine, pairs, linkChunks(where === "left" ? theirs : ours, result), result.length)[line];
+    return pickLine(text, side, line, where, mine, pairs, sign);
+  };
+  let text = "a\n<<<<<<< o\nA1\nA2\n=======\nB1\nB2\n>>>>>>> t\nz\n";
+  text = click(text, "right", 2);
+  eq(text, "a\nB2\nz\n", "the first line added settles the conflict with that line alone");
+  text = click(text, "left", 2);
+  eq(text, "a\nA2\nB2\nz\n", "a line of yours goes above theirs");
+  text = click(text, "left", 1);
+  eq(text, "a\nA1\nA2\nB2\nz\n", "yours keep their own order, whatever order they were clicked in");
+  text = click(text, "right", 1);
+  eq(text, "a\nA1\nA2\nB1\nB2\nz\n", "and so do theirs");
+  text = click(text, "left", 1);
+  eq(text, "a\nA2\nB1\nB2\nz\n", "a minus takes the line out again");
+  eq(click(text, "left", 0), text, "a line both sides share has no sign: nothing happens");
+  eq(click("a\r\n<<<<<<< o\r\nA1\r\n=======\r\nB1\r\n>>>>>>> t\r\nz\r\n", "left", 1), "a\r\nA1\r\nz\r\n", "Windows line endings are kept");
 }
 
 }

@@ -6,6 +6,8 @@
 // and suffix; past MAX_EDIT differences it stops and treats the rest as
 // replaced, so a huge rewrite cannot freeze the window.
 
+import { parseConflictBlocks, replaceConflictBlock } from "./conflictMarkers.ts";
+
 export type DiffOp = { kind: "equal"; a: number; b: number } | { kind: "delete"; a: number } | { kind: "insert"; b: number };
 
 const MAX_EDIT = 4000;
@@ -239,14 +241,7 @@ export type ConflictPlace = { result: LineRange; base: LineRange; current: LineR
  *  show the same spot. Each version is lined up with the text around the
  *  conflict: the nearest unchanged line above and below it. */
 export function conflictPlaces(base: string[], current: string[], incoming: string[], result: string[]): ConflictPlace[] {
-  const blocks: LineRange[] = [];
-  let open = -1;
-  let middle = false;
-  result.forEach((line, index) => {
-    if (line.startsWith("<<<<<<<")) { open = index; middle = false; }
-    else if (open >= 0 && line.startsWith("=======")) middle = true;
-    else if (open >= 0 && middle && line.startsWith(">>>>>>>")) { blocks.push({ from: open, to: index + 1 }); open = -1; }
-  });
+  const blocks = markerBlockRanges(result);
   if (!blocks.length) return [];
   const inBlock = new Uint8Array(result.length);
   for (const block of blocks) inBlock.fill(1, block.from, block.to);
@@ -297,4 +292,149 @@ export function stepHistory(history: TextHistory, now: string, direction: "undo"
   to.push(now);
   history.typedAt = 0;
   return text;
+}
+
+// --- Side by side: one side next to the result, linked chunk by chunk -------
+
+/** The lines of each conflict block in `result`, markers included. */
+export function markerBlockRanges(result: string[]): LineRange[] {
+  const blocks: LineRange[] = [];
+  let open = -1;
+  let middle = false;
+  result.forEach((line, index) => {
+    if (line.startsWith("<<<<<<<")) { open = index; middle = false; }
+    else if (open >= 0 && line.startsWith("=======")) middle = true;
+    else if (open >= 0 && middle && line.startsWith(">>>>>>>")) { blocks.push({ from: open, to: index + 1 }); open = -1; }
+  });
+  return blocks;
+}
+
+/** A place where one side and the result differ: the side's lines, the
+ *  result's lines, and the conflicts (by number) the result has there. With
+ *  no conflict it is a difference only: the result has the other side's
+ *  change there, or something typed by hand. */
+export type LinkChunk = { side: LineRange; result: LineRange; conflicts: number[] };
+
+/** Lines one side up with the result. A conflict block counts as one unit
+ *  that never equals a line of the side, so the side's own lines repeated
+ *  inside the block do not confuse the pairing. */
+function foldBlocks(result: string[]): { folded: string[]; start: number[]; blockOf: number[] } {
+  const blocks = markerBlockRanges(result);
+  const folded: string[] = [];
+  const start: number[] = []; // result line each folded line starts at
+  const blockOf: number[] = [];
+  for (let line = 0, block = 0; line < result.length;) {
+    start.push(line);
+    if (block < blocks.length && blocks[block].from === line) { folded.push(`\u0000conflict ${block}`); blockOf.push(block); line = blocks[block].to; block += 1; }
+    else { folded.push(result[line]); blockOf.push(-1); line += 1; }
+  }
+  start.push(result.length);
+  return { folded, start, blockOf };
+}
+
+/** For every line of a side, the line of the result that is that line (-1:
+ *  the result does not have it). Lines inside a conflict block pair with nothing. */
+export function pairLines(side: string[], result: string[]): Int32Array {
+  const { folded, start } = foldBlocks(result);
+  const pairs = new Int32Array(side.length).fill(-1);
+  for (const op of diffLines(side, folded)) if (op.kind === "equal") pairs[op.a] = start[op.b];
+  return pairs;
+}
+
+export function linkChunks(side: string[], result: string[]): LinkChunk[] {
+  const { folded, start, blockOf } = foldBlocks(result);
+  const chunks: LinkChunk[] = [];
+  let a = 0;
+  let b = 0;
+  let open: { a: number; b: number } | null = null;
+  const close = () => {
+    if (!open) return;
+    const conflicts: number[] = [];
+    for (let index = open.b; index < b; index++) if (blockOf[index] >= 0) conflicts.push(blockOf[index]);
+    chunks.push({ side: { from: open.a, to: a }, result: { from: start[open.b], to: start[b] }, conflicts });
+    open = null;
+  };
+  for (const op of diffLines(side, folded)) {
+    if (op.kind === "equal") { close(); a = op.a + 1; b = op.b + 1; continue; }
+    open ??= { a, b };
+    if (op.kind === "delete") a = op.a + 1; else b = op.b + 1;
+  }
+  close();
+  return chunks;
+}
+
+/** The line of the other text that `line` is next to: `to: "result"` takes a
+ *  line of the side, `to: "side"` a line of the result. Fractions are kept, so
+ *  scrolling one pane moves the other smoothly through chunks of unequal size. */
+export function mapLine(chunks: LinkChunk[], line: number, to: "result" | "side"): number {
+  let fromEnd = 0;
+  let toEnd = 0;
+  for (const chunk of chunks) {
+    const from = to === "result" ? chunk.side : chunk.result;
+    const target = to === "result" ? chunk.result : chunk.side;
+    if (line < from.from) break;
+    if (line < from.to) return target.from + ((line - from.from) / (from.to - from.from)) * (target.to - target.from);
+    fromEnd = from.to;
+    toEnd = target.to;
+  }
+  return toEnd + (line - fromEnd);
+}
+
+/** Puts lines of a side into the result text: in place of the result's lines
+ *  `range`, or (`mode: "add"`) below them. Line endings follow the text. */
+export function spliceLines(text: string, range: LineRange, lines: string[], mode: "replace" | "add"): string {
+  const starts = [0];
+  for (let index = text.indexOf("\n"); index >= 0; index = text.indexOf("\n", index + 1)) starts.push(index + 1);
+  if (starts[starts.length - 1] === text.length && text.length) starts.pop(); // no empty last line after a final newline
+  const at = (line: number) => (line >= starts.length ? text.length : starts[line]);
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const from = mode === "add" ? at(range.to) : at(range.from);
+  const to = at(range.to);
+  let before = text.slice(0, from);
+  const after = text.slice(to);
+  if (lines.length && before && !before.endsWith("\n")) before += eol;
+  let middle = lines.map((line) => line + eol).join("");
+  if (!after && lines.length && text.length && !text.endsWith("\n")) middle = middle.slice(0, -eol.length); // keep "no newline at end"
+  return before + middle + after;
+}
+
+/** What clicking a line of a side does in the result: "add" puts it in (the
+ *  result does not have it), "remove" takes it out again (the result has it
+ *  from this side only), "none" for lines both sides share or that are not there. */
+export type LineSign = "none" | "add" | "remove";
+
+/** The sign of every line of a side. `otherChunks` are the other side's chunks
+ *  against the same result: a result line inside one of them (and outside a
+ *  conflict) is not the other side's, so it can be taken out. */
+export function lineSigns(sideSize: number, chunks: LinkChunk[], pairs: Int32Array, otherChunks: LinkChunk[], resultSize: number): LineSign[] {
+  const signs = new Array<LineSign>(sideSize).fill("none");
+  for (const chunk of chunks) for (let line = chunk.side.from; line < chunk.side.to; line++) signs[line] = "add";
+  const notOthers = new Uint8Array(resultSize);
+  for (const chunk of otherChunks) if (!chunk.conflicts.length) notOthers.fill(1, chunk.result.from, chunk.result.to);
+  for (let line = 0; line < sideSize; line++) if (pairs[line] >= 0 && notOthers[pairs[line]]) signs[line] = "remove";
+  return signs;
+}
+
+/** The result after a click on the sign of line `line` of a side. Adding a
+ *  line of an open conflict settles that conflict with this one line: the
+ *  other lines of both sides can then be added one by one. Added lines keep
+ *  the side's own order, yours above theirs. */
+export function pickLine(text: string, sideLines: string[], line: number, where: "left" | "right", chunks: LinkChunk[], pairs: Int32Array, sign: LineSign): string {
+  if (sign === "remove") return pairs[line] >= 0 ? spliceLines(text, { from: pairs[line], to: pairs[line] + 1 }, [], "replace") : text;
+  const chunk = chunks.find((item) => line >= item.side.from && line < item.side.to);
+  if (sign !== "add" || !chunk) return text;
+  if (!chunk.conflicts.length) {
+    const at = where === "left" ? chunk.result.from : chunk.result.to;
+    return spliceLines(text, { from: at, to: at }, [sideLines[line]], "replace");
+  }
+  // Which of the chunk's conflicts the line is in: their lines of this side follow one another.
+  const blocks = parseConflictBlocks(text);
+  let conflict = chunk.conflicts[chunk.conflicts.length - 1];
+  let offset = line - chunk.side.from;
+  for (const index of chunk.conflicts) {
+    const size = splitLines(where === "left" ? blocks[index]?.current : blocks[index]?.incoming).length;
+    if (offset < size) { conflict = index; break; }
+    offset -= size;
+  }
+  return replaceConflictBlock(text, conflict, { text: sideLines[line] + (text.includes("\r\n") ? "\r\n" : "\n") });
 }

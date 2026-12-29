@@ -7,6 +7,7 @@ import path from "node:path";
 import { AppError, invalidError } from "./lib/errors.ts";
 import { checkedStdout, runGit, runGitRaw } from "./lib/git.ts";
 import { repositoryOperationState } from "./operationState.ts";
+import { aiComplete, AiUnavailableError } from "./ai.ts";
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 
@@ -654,4 +655,88 @@ export async function conflictHistory(inputPath: string, relative: string): Prom
     count(`HEAD..${other}`),
   ]);
   return { current, incoming, currentCount, incomingCount };
+}
+
+// --- A suggested resolution for one conflict (AI assistant) ------------------
+
+export interface ConflictSuggestion {
+  /** the lines to put in place of the conflict */
+  resolution: string;
+  explanation: string;
+  confidence: "high" | "medium" | "low";
+  source: string;
+  model: string;
+}
+
+export interface SuggestionRequest {
+  current: string;
+  incoming: string;
+  base?: string | null;
+  /** a few lines of the file above and below the conflict */
+  before?: string;
+  after?: string;
+  currentLabel?: string;
+  incomingLabel?: string;
+}
+
+const SUGGESTION_LIMIT = 24_000;
+const SUGGESTION_SYSTEM = `You resolve one Git merge conflict. You get the lines both sides started from (BASE, when known), the two conflicting versions (YOURS and THEIRS) and some lines around them (BEFORE, AFTER) that are not part of the conflict.
+Write the lines that replace the conflict so that the intent of both sides is kept. Do not repeat the BEFORE or AFTER lines. Keep the indentation and style of the code. Never output conflict markers.
+Answer in exactly this form and nothing else:
+CONFIDENCE: high, medium or low
+EXPLANATION: one to three short sentences on what each side changed and how you combined them
+RESOLUTION:
+\`\`\`
+the replacement lines
+\`\`\`
+Say "high" only when the two changes clearly do not contradict each other; say "low" when you had to guess which side is right.
+Decide quickly: any reasonable combination is fine, and when unsure give your best one with "low". Do not deliberate at length.`;
+
+/** Reads the assistant's answer. Null when it has no resolution in it. */
+export function parseSuggestion(answer: string): Pick<ConflictSuggestion, "resolution" | "explanation" | "confidence"> | null {
+  const text = answer.replace(/\r\n/g, "\n");
+  const marker = /^[ \t]*RESOLUTION:[ \t]*\n?/im.exec(text);
+  if (!marker) return null;
+  const head = text.slice(0, marker.index);
+  let body = text.slice(marker.index + marker[0].length);
+  const fenced = /^[ \t]*```[^\n]*\n([\s\S]*?)(?:\n)?[ \t]*```[ \t]*(?:\n[\s\S]*)?$/.exec(body);
+  if (fenced) body = fenced[1];
+  else body = body.replace(/\s+$/, "");
+  if (/^(<<<<<<<|=======|>>>>>>>)( |$)/m.test(body)) return null;
+  const level = /^[ \t]*CONFIDENCE:[ \t]*([a-z]+)/im.exec(head)?.[1].toLowerCase();
+  const explanation = /^[ \t]*EXPLANATION:[ \t]*([\s\S]*)$/im.exec(head)?.[1].trim() ?? "";
+  return {
+    resolution: body && !body.endsWith("\n") ? `${body}\n` : body,
+    explanation: explanation.replace(/\s*\n\s*/g, " "),
+    confidence: level === "high" || level === "medium" ? level : "low",
+  };
+}
+
+/** Asks the AI assistant how to resolve one conflict of a file. The answer is a
+ *  suggestion only: nothing is written. */
+export async function suggestResolution(inputPath: string, relative: string, request: SuggestionRequest): Promise<ConflictSuggestion> {
+  const size = request.current.length + request.incoming.length + (request.base?.length ?? 0);
+  if (size > SUGGESTION_LIMIT) throw invalidError("This conflict is too large for a suggestion: resolve it by hand, or pick lines.");
+  const part = (title: string, text: string | null | undefined) => (text === null || text === undefined ? "" : `${title}:\n\`\`\`\n${text.replace(/\n$/, "")}\n\`\`\`\n\n`);
+  const prompt = `File: ${relative.slice(0, 300)}\n\n`
+    + part("BEFORE", request.before?.slice(-3000))
+    + part("BASE", request.base)
+    + part(`YOURS (${(request.currentLabel || "current").slice(0, 120)})`, request.current)
+    + part(`THEIRS (${(request.incomingLabel || "incoming").slice(0, 120)})`, request.incoming)
+    + part("AFTER", request.after?.slice(0, 3000));
+  let answer;
+  let whyNot = "";
+  try {
+    // Room for the lines of both sides, and for a model that thinks before it answers.
+    answer = await aiComplete({ system: SUGGESTION_SYSTEM, prompt, maxTokens: Math.min(6000, 2500 + Math.ceil((request.current.length + request.incoming.length) / 3)), timeoutMs: 180_000, why: (reason) => { whyNot = reason; } });
+  } catch (error) {
+    if (error instanceof AiUnavailableError) throw new AppError("command", error.message);
+    throw error;
+  }
+  if (!answer) throw new AppError("command", whyNot ? `The AI assistant gave no suggestion: ${whyNot}` : "The AI assistant is off. Turn it on in Settings → AI assistant to get suggestions.");
+  const parsed = parseSuggestion(answer.text);
+  if (!parsed) throw new AppError("command", "The assistant's answer had no usable resolution in it. Try again, or resolve this one by hand.");
+  // Lines without a final newline when neither side has one (the end of a file without it).
+  if (!request.current.endsWith("\n") && !request.incoming.endsWith("\n")) parsed.resolution = parsed.resolution.replace(/\n$/, "");
+  return { ...parsed, source: answer.source, model: answer.model };
 }

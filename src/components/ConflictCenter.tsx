@@ -3,6 +3,7 @@ import type { ChangeEvent, MouseEvent as ReactMouseEvent, Ref } from "react";
 import type {
   ConflictFileDetail,
   ConflictHistory,
+  ConflictSuggestion,
   ConflictFileSummary,
   ConflictResolutionRequest,
   ConflictStage,
@@ -16,6 +17,7 @@ import { parseConflictBlocks, replaceConflictBlock, type ConflictBlockChoice } f
 import { pushToast } from "../toastBus";
 import { Icon } from "./Icon";
 import { ConflictLinePicker } from "./ConflictLinePicker";
+import { MergeSideBySide } from "./MergeSideBySide";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { askConfirm } from "./DialogHost";
 import { baseMarks, conflictPlaces, emptyHistory, recordChange, resultOrigins, sideMarks, splitLines, stepHistory, type LineMark, type LineRange, type Origin } from "../mergeView";
@@ -216,6 +218,19 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
   const [showSides, setShowSides] = useState(() => stored("chrono.merge.sides", true));
   const [syncScroll, setSyncScroll] = useState(() => stored("chrono.merge.syncScroll", true));
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  // Side by side (yours | result | theirs, linked) or stacked (the three versions above the result).
+  const [layout, setLayout] = useState<"sbs" | "stacked">(() => (localStorage.getItem("chrono.merge.layout") === "stacked" ? "stacked" : "sbs"));
+  const chooseLayout = (next: "sbs" | "stacked") => { setLayout(next); localStorage.setItem("chrono.merge.layout", next); setJump((value) => value + 1); };
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 900px)").matches);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 900px)");
+    const changed = () => setNarrow(query.matches);
+    query.addEventListener("change", changed);
+    return () => query.removeEventListener("change", changed);
+  }, []);
+  const sideBySide = layout === "sbs" && !narrow;
+  // What the AI assistant suggested for a conflict, by the conflict's text.
+  const [suggestions, setSuggestions] = useState<Record<string, { state: "asking" } | { state: "error"; message: string } | { state: "ready"; suggestion: ConflictSuggestion }>>({});
   // The file as it is on disk now, when that is no longer what the edits here started from.
   const [onDisk, setOnDisk] = useState<ConflictFileDetail | null>(null);
   const [reload, setReload] = useState(0);
@@ -336,8 +351,8 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
   }, [detail]);
   // Where every line of the result comes from.
   const resultLines = useMemo(() => splitLines(mergedText), [mergedText]);
-  const regions = useMemo(() => (resultView === "edit" ? markerRegions(resultLines) : []), [resultLines, resultView]);
-  const origins = useMemo(() => (sides && resultView === "preview" ? resultOrigins(sides.base, sides.current, sides.incoming, resultLines) : null), [sides, resultLines, resultView]);
+  const regions = useMemo(() => (sideBySide || resultView === "edit" ? markerRegions(resultLines) : []), [resultLines, resultView, sideBySide]);
+  const origins = useMemo(() => (sides && !sideBySide && resultView === "preview" ? resultOrigins(sides.base, sides.current, sides.incoming, resultLines) : null), [sides, resultLines, resultView]);
   const originCounts = useMemo(() => {
     const counts = new Map<Origin, number>();
     for (const origin of origins ?? []) if (origin !== "marker") counts.set(origin, (counts.get(origin) ?? 0) + 1);
@@ -375,6 +390,26 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
     for (let guard = parseConflictBlocks(text).length; guard > 0 && parseConflictBlocks(text).length; guard--) text = replaceConflictBlock(text, 0, choice);
     changeText(text);
   };
+  const activeBlock = activeIndex >= 0 ? markerBlocks[activeIndex] : null;
+  const suggestionKey = activeBlock && detail ? `${detail.path}\0${activeBlock.current}\0${activeBlock.incoming}` : null;
+  const suggested = suggestionKey ? suggestions[suggestionKey] : undefined;
+  const suggest = () => {
+    if (!detail || !activeBlock || !suggestionKey || suggested?.state === "asking") return;
+    const key = suggestionKey;
+    const set = (value: (typeof suggestions)[string] | null) => setSuggestions((all) => { const next = { ...all }; if (value) next[key] = value; else delete next[key]; return next; });
+    set({ state: "asking" });
+    const lines = (from: number, to: number) => resultLines.slice(Math.max(0, from), Math.max(0, to)).join("\n");
+    api.suggestConflict(repositoryPath, detail.path, {
+      current: activeBlock.current,
+      incoming: activeBlock.incoming,
+      base: place && sides && detail.base ? sides.base.slice(place.base.from, place.base.to).map((line) => `${line}\n`).join("") : null,
+      before: place ? lines(place.result.from - 12, place.result.from) : "",
+      after: place ? lines(place.result.to, place.result.to + 12) : "",
+      currentLabel: detail.labels.current,
+      incomingLabel: detail.labels.incoming,
+    }).then((suggestion) => set({ state: "ready", suggestion })).catch((reason) => set({ state: "error", message: String(reason).replace(/^Error: /, "") }));
+  };
+  const dismissSuggestion = () => { if (suggestionKey) setSuggestions((all) => { const next = { ...all }; delete next[suggestionKey]; return next; }); };
   const go = (offset: number) => {
     if (!markerBlocks.length) return;
     setActive((Math.max(activeIndex, 0) + offset + markerBlocks.length) % markerBlocks.length);
@@ -417,7 +452,7 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
   useEffect(() => {
     if (!place) return;
     const editor = textareaRef.current;
-    if (editor) {
+    if (editor && !sideBySide) { // side by side levels its own panes
       const height = Number.parseFloat(getComputedStyle(editor).lineHeight) || 15;
       editor.scrollTop = Math.max(0, (place.result.from - 3) * height);
     }
@@ -669,8 +704,14 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
           <div className="ux-conflict-toolbar-actions">
             {detail && !detail.submodule && sides && (
               <>
-                <button type="button" className="ux-button" aria-pressed={showSides} title="Show or hide the three versions above the result" onClick={() => remember("chrono.merge.sides", !showSides, setShowSides)}>{showSides ? "Hide versions" : "Show versions"}</button>
-                {showSides && <button type="button" className="ux-button" aria-pressed={syncScroll} title="Scroll the three versions together" onClick={() => remember("chrono.merge.syncScroll", !syncScroll, setSyncScroll)}>Scroll together{syncScroll ? " ✓" : ""}</button>}
+                {selectedCanEdit && !narrow && (
+                  <span className="gk-seg ux-merge-view-toggle" role="tablist" aria-label="Layout">
+                    <button type="button" role="tab" aria-selected={sideBySide} className={sideBySide ? "is-active" : ""} title="Yours, the result and theirs next to each other, with every difference linked across" onClick={() => chooseLayout("sbs")}>Side by side</button>
+                    <button type="button" role="tab" aria-selected={!sideBySide} className={!sideBySide ? "is-active" : ""} title="The base, yours and theirs above the result" onClick={() => chooseLayout("stacked")}>Stacked</button>
+                  </span>
+                )}
+                {!(sideBySide && selectedCanEdit) && <button type="button" className="ux-button" aria-pressed={showSides} title="Show or hide the three versions above the result" onClick={() => remember("chrono.merge.sides", !showSides, setShowSides)}>{showSides ? "Hide versions" : "Show versions"}</button>}
+                {(showSides || (sideBySide && selectedCanEdit)) && <button type="button" className="ux-button" aria-pressed={syncScroll} title="Scroll the three versions together" onClick={() => remember("chrono.merge.syncScroll", !syncScroll, setSyncScroll)}>Scroll together{syncScroll ? " ✓" : ""}</button>}
               </>
             )}
             <span className="ux-conflict-whole">Whole file</span>
@@ -727,7 +768,7 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
                 onSolve={() => void solve([detail.path])}
                 onStartMerge={() => void startMerge(detail.path)}
               />
-            ) : (showSides || !selectedCanEdit) && (
+            ) : (!selectedCanEdit || (showSides && !sideBySide)) && (
               <div className="ux-conflict-stages">
                 <StagePreview side="base" label={detail.labels.base} stage={detail.base} marks={sides?.baseMarks} focus={place?.base} paneRef={(element) => { panes.current.base = element; }} onScroll={() => paneScrolled("base")} />
                 <StagePreview side="current" label={detail.labels.current} refName={detail.labels.currentRef} stage={detail.current} marks={sides?.currentMarks} changed={sides?.currentChanged} focus={place?.current} paneRef={(element) => { panes.current.current = element; }} onScroll={() => paneScrolled("current")} />
@@ -748,7 +789,7 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
                       <button type="button" className="ux-icon-button" disabled={!history.current.future.length} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" onClick={() => step("redo")}><Icon name="redo" /></button>
                     </>
                   )}
-                  {selectedCanEdit && sides && (
+                  {selectedCanEdit && sides && !sideBySide && (
                     <span className="gk-seg ux-merge-view-toggle" role="tablist" aria-label="Merged result view">
                       <button type="button" role="tab" aria-selected={resultView === "edit"} className={resultView === "edit" ? "is-active" : ""} onClick={() => chooseResultView("edit")}>Edit</button>
                       <button type="button" role="tab" aria-selected={resultView === "preview"} className={resultView === "preview" ? "is-active" : ""} onClick={() => chooseResultView("preview")} title="Every line of the result, coloured by where it comes from">Preview</button>
@@ -782,6 +823,7 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
                   <button title="Keep both, yours first (Alt+3)" onClick={() => applyBlock(activeIndex, "bothCurrent")}>Both · yours first</button>
                   <button title="Keep both, theirs first" onClick={() => applyBlock(activeIndex, "bothIncoming")}>Both · theirs first</button>
                   <button aria-pressed={pickIndex !== null} title="Choose single lines from either side" onClick={() => setPicking(!picking)}>Pick lines…</button>
+                  <button className="ux-conflict-ask" disabled={suggested?.state === "asking"} title="Ask the AI assistant for a resolution of this conflict. It only suggests: you decide whether to use it." onClick={suggest}>{suggested?.state === "asking" ? "Asking…" : "✨ Suggest"}</button>
                   {markerBlocks.length > 1 && (
                     <span className="ux-conflict-rest">
                       All {markerBlocks.length}:
@@ -789,10 +831,33 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
                       <button className="side-incoming" title="Take theirs in every conflict left in this file. Undo brings them back." onClick={() => applyRest("incoming")}><i className="ux-side-dot" />theirs</button>
                     </span>
                   )}
-                  <small className="ux-conflict-keys" title="Alt+↑ / Alt+↓ or F8: previous / next conflict&#10;Alt+1: yours · Alt+2: theirs · Alt+3: both&#10;Ctrl+Z: undo · Ctrl+Shift+Z: redo&#10;Ctrl+Enter: save, stage and go to the next file">Alt+↑↓ · Alt+1 2 3 · Ctrl+Z · Ctrl+Enter</small>
+                  <small className="ux-conflict-keys" title="On the lines of yours and theirs: green + adds the line to the result, red − takes it out&#10;In the gaps between the panes: → or ← puts that side in, + keeps both&#10;Alt+↑ / Alt+↓ or F8: previous / next conflict&#10;Alt+1: yours · Alt+2: theirs · Alt+3: both&#10;Ctrl+Z: undo · Ctrl+Shift+Z: redo&#10;Ctrl+Enter: save, stage and go to the next file">Alt+↑↓ · Alt+1 2 3 · Ctrl+Z · Ctrl+Enter</small>
                 </div>
               )}
 
+              {selectedCanEdit && activeIndex >= 0 && pickIndex === null && suggested && suggested.state !== "asking" && (
+                suggested.state === "error" ? (
+                  <div className="ux-conflict-ai is-error" role="status">
+                    <header><strong>No suggestion</strong><button type="button" className="ux-icon-button" aria-label="Dismiss" title="Dismiss" onClick={dismissSuggestion}>×</button></header>
+                    <p>{suggested.message}</p>
+                  </div>
+                ) : (
+                  <div className={`ux-conflict-ai is-${suggested.suggestion.confidence}`} role="status" aria-label="Suggested resolution">
+                    <header>
+                      <strong>✨ Suggested for conflict {activeIndex + 1}</strong>
+                      <em title="How sure the assistant says it is. Read the lines before you use them.">{suggested.suggestion.confidence} confidence</em>
+                      <small>{suggested.suggestion.model}</small>
+                      <button type="button" className="ux-icon-button" aria-label="Dismiss" title="Dismiss" onClick={dismissSuggestion}>×</button>
+                    </header>
+                    {suggested.suggestion.explanation && <p>{suggested.suggestion.explanation}</p>}
+                    <pre>{suggested.suggestion.resolution || "(nothing: both sides' lines are removed)"}</pre>
+                    <footer>
+                      <button type="button" className="ux-primary-button compact" title="Puts these lines in place of the conflict. Undo takes it back." onClick={() => { const text = suggested.suggestion.resolution; dismissSuggestion(); applyBlock(activeIndex, { text }); }}>Use this</button>
+                      <button type="button" className="ux-button" onClick={suggest}>Ask again</button>
+                    </footer>
+                  </div>
+                )
+              )}
               {pickIndex !== null && (
                 <ConflictLinePicker
                   key={JSON.stringify([detail.path, markerBlocks.length, pickIndex, markerBlocks[pickIndex].current, markerBlocks[pickIndex].incoming])}
@@ -820,7 +885,23 @@ export function ConflictCenter({ repositoryPath, operation, conflictKey, canCont
                   </pre>
                 </div>
               )}
-              {pickIndex !== null || (selectedCanEdit && resultView === "preview" && origins) ? null : selectedCanEdit ? (
+              {pickIndex !== null || (selectedCanEdit && resultView === "preview" && origins) ? null : selectedCanEdit && sideBySide && sides ? (
+                <MergeSideBySide
+                  labels={detail.labels}
+                  current={sides.current}
+                  incoming={sides.incoming}
+                  text={mergedText}
+                  resultLines={resultLines}
+                  regions={regions}
+                  active={activeIndex}
+                  jump={jump}
+                  sync={syncScroll}
+                  textareaRef={textareaRef}
+                  onActive={(index) => { setActive(index); setJump((value) => value + 1); }}
+                  onChange={(next, edit) => { changeText(next, edit === "typing"); if (edit === "conflict") setJump((value) => value + 1); }}
+                  onCaret={followCaret}
+                />
+              ) : selectedCanEdit ? (
                 <div className="ux-merge-editor">
                 <pre className="ux-merge-backdrop" aria-hidden="true" ref={backdropRef}>
                   {resultLines.map((line, index) => { const region = regions[index]; const focused = place && index >= place.result.from && index < place.result.to; return <div key={index} className={`${region ? (region === "marker" ? "is-marker" : `side-${region}`) : ""}${focused ? " is-focus" : ""}` || undefined}><i>{index + 1}</i>{line || " "}</div>; })}

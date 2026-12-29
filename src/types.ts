@@ -1089,3 +1089,6 @@ export type ReleaseInfo = { tag: string; version: string; name: string; url: str
 export type UpdateCheck = { current: string; latest: string | null; newer: boolean; release: ReleaseInfo | null; releases: ReleaseInfo[]; installKind: InstallKind; asset: { name: string; size: number; url: string } | null; method: string; canInstall: boolean; checkedAt: string };
 export type UpdateDiff = { base: string; head: string; url: string; totalCommits: number; commits: Array<{ sha: string; subject: string; author: string; date: string; url: string }>; files: Array<{ path: string; status: string; additions: number; deletions: number }>; additions: number; deletions: number };
 export type UpdateResult = { message: string; next: "restart" | "quit" | "none"; file?: string };
+
+/** A resolution the AI assistant suggests for one conflict. */
+export type ConflictSuggestion = { resolution: string; explanation: string; confidence: "high" | "medium" | "low"; source: string; model: string };

@@ -4427,3 +4427,90 @@ button.ux-refs-row:disabled { opacity: .55; cursor: default; }
 .ux-commit-row.is-tag-drop { background: color-mix(in srgb, var(--ux-accent, #4c9aff) 22%, transparent) !important; box-shadow: inset 0 0 0 1px var(--ux-accent, #4c9aff); }
 /* Double-click checks a commit or branch out: it must not select the text under the pointer. */
 .ux-commit-row { user-select: none; -webkit-user-select: none; }
+
+/* Merge center, side by side: yours | result | theirs with every difference
+   linked across the gaps (as in Meld). The line height is fixed, in px, and
+   the same in all panes: MergeSideBySide.tsx draws the links from it. */
+.ux-merge-result { display: flex; flex-direction: column; }
+.ux-merge-result > * { flex: 0 0 auto; }
+.ux-merge-result > :last-child { flex: 1 1 0; min-height: 0; }
+.ux-sbs { --sbs-line: 17px; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 52px minmax(0, 1.25fr) 52px minmax(0, 1fr) 12px; grid-template-rows: auto minmax(0, 1fr); background: #15191f; }
+.ux-sbs-head { min-width: 0; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-top: 3px solid var(--side, #d6aa48); border-bottom: 1px solid var(--ux-border); background: linear-gradient(var(--side-bg, rgba(214, 170, 72, .08)), var(--side-bg, rgba(214, 170, 72, .08))), var(--ux-bg-2); font-size: 10.5px; white-space: nowrap; overflow: hidden; }
+.ux-sbs-head.is-gap { border-top-color: transparent; background: var(--ux-bg-2); padding: 0; }
+.ux-sbs-head strong { overflow: hidden; text-overflow: ellipsis; }
+.ux-sbs-head small { color: var(--ux-text-3); overflow: hidden; text-overflow: ellipsis; }
+.ux-sbs-legend { margin-left: auto; display: inline-flex; gap: 9px; color: var(--ux-text-3); font-size: 9.5px; }
+.ux-sbs-legend b { font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
+.ux-sbs-legend b > i { width: 8px; height: 8px; border-radius: 2px; }
+.ux-sbs-legend .from-current > i { background: #4f8cc9; }
+.ux-sbs-legend .from-incoming > i { background: #b07fd6; }
+.ux-sbs-legend .is-conflict > i { background: #e06c75; }
+.ux-sbs-cell { min-width: 0; min-height: 0; display: flex; }
+.ux-sbs-pane, .ux-sbs-backdrop, .ux-merge-result .ux-sbs-editor > textarea { margin: 0; box-sizing: border-box; font-family: var(--ux-mono); font-size: 11px; line-height: var(--sbs-line); tab-size: 4; white-space: pre; }
+.ux-sbs-pane { flex: 1; min-width: 0; overflow: auto; padding: 6px 0 90px; color: #c9d1dc; cursor: default; }
+.ux-sbs-inner { display: block; width: max-content; min-width: 100%; }
+.ux-sbs-inner > div { height: var(--sbs-line); padding-right: 12px; }
+.ux-sbs-inner > div > i { display: inline-block; width: 38px; margin-right: 8px; color: #5b6472; font-style: normal; text-align: right; user-select: none; }
+.ux-sbs-pane .is-change { background: var(--side-bg); box-shadow: inset 3px 0 0 var(--side); }
+.ux-sbs-pane .is-conflict { background: rgba(224, 108, 117, .13); box-shadow: inset 3px 0 0 #e06c75; cursor: pointer; }
+.ux-sbs-pane .is-conflict.is-active { background: rgba(224, 108, 117, .26); }
+.ux-sbs-pane .has-gap { box-shadow: inset 0 1px 0 var(--side); }
+.ux-sbs-none { color: var(--ux-text-3); padding-left: 12px; font-style: italic; }
+.ux-sbs-editor { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #171c23; }
+.ux-sbs-backdrop, .ux-merge-result .ux-sbs-editor > textarea { position: absolute; inset: 0; width: 100%; height: 100%; padding: 6px 0 90px; border: 0; border-radius: 0; }
+.ux-sbs-backdrop { overflow: hidden; color: transparent; pointer-events: none; }
+.ux-merge-result .ux-sbs-editor > textarea { padding-left: 46px; padding-right: 12px; background: transparent; color: #dfe5ee; resize: none; outline: none; overflow: auto; }
+.ux-sbs-backdrop .side-current, .ux-sbs-backdrop .side-incoming, .ux-sbs-backdrop .side-base { background: var(--side-bg); box-shadow: inset 3px 0 0 var(--side); }
+.ux-sbs-backdrop .is-marker { background: rgba(224, 108, 117, .20); box-shadow: inset 3px 0 0 #e06c75; }
+.ux-sbs-backdrop .from-current { background: rgba(79, 140, 201, .09); box-shadow: inset 2px 0 0 rgba(79, 140, 201, .7); }
+.ux-sbs-backdrop .from-incoming { background: rgba(176, 127, 214, .09); box-shadow: inset 2px 0 0 rgba(176, 127, 214, .7); }
+.ux-sbs-backdrop .from-neither { background: rgba(120, 200, 140, .08); box-shadow: inset 2px 0 0 rgba(120, 200, 140, .7); }
+.ux-sbs-backdrop .is-focus > i { color: #f0a8ae; }
+.ux-sbs-gutter { position: relative; min-height: 0; overflow: hidden; background: #11151a; border-inline: 1px solid var(--ux-border); }
+.ux-sbs-gutter > svg { position: absolute; inset: 0; display: block; }
+.ux-sbs-gutter path { cursor: default; }
+.ux-sbs-gutter.is-left path.is-change { fill: rgba(79, 140, 201, .22); stroke: rgba(79, 140, 201, .55); }
+.ux-sbs-gutter.is-right path.is-change { fill: rgba(176, 127, 214, .22); stroke: rgba(176, 127, 214, .55); }
+.ux-sbs-gutter path.is-conflict { fill: rgba(224, 108, 117, .26); stroke: rgba(224, 108, 117, .7); cursor: pointer; }
+.ux-sbs-gutter path.is-conflict.is-active { fill: rgba(224, 108, 117, .48); stroke: #f0868e; }
+.ux-sbs-push { position: absolute; display: inline-flex; gap: 2px; z-index: 1; }
+.ux-sbs-gutter.is-left .ux-sbs-push { left: 3px; }
+.ux-sbs-gutter.is-right .ux-sbs-push { right: 3px; flex-direction: row-reverse; }
+.ux-sbs-push button { width: 20px; height: 16px; padding: 0; border: 1px solid #3a4452; border-radius: 3px; background: #1d232c; color: #c9d1dc; font: 600 11px/14px var(--ux-mono); cursor: pointer; }
+.ux-sbs-push button:hover { background: #2f6fb3; border-color: #4f8cc9; color: #fff; }
+.ux-sbs-push.is-conflict button { border-color: rgba(224, 108, 117, .8); background: #3a2226; color: #ffd6d9; }
+.ux-sbs-push.is-conflict button:hover { background: #c4505a; color: #fff; }
+.ux-sbs-overview { position: relative; min-height: 0; background: #0f1317; border-left: 1px solid var(--ux-border); cursor: pointer; overflow: hidden; }
+.ux-sbs-overview > i { position: absolute; left: 2px; right: 2px; min-height: 2px; border-radius: 1px; }
+.ux-sbs-overview > i.from-current { background: rgba(79, 140, 201, .8); }
+.ux-sbs-overview > i.from-incoming { background: rgba(176, 127, 214, .8); }
+.ux-sbs-overview > i.is-conflict { left: 0; right: 0; min-height: 3px; background: #e06c75; }
+.ux-sbs-overview > i.is-conflict.is-active { background: #ffb3b9; }
+.ux-sbs-overview > b { position: absolute; left: 0; right: 0; min-height: 6px; border: 1px solid rgba(255, 255, 255, .35); background: rgba(255, 255, 255, .07); pointer-events: none; }
+
+/* A resolution suggested by the AI assistant, with how sure it is. */
+.ux-conflict-bar button.ux-conflict-ask { border-color: rgba(214, 170, 72, .6); }
+.ux-conflict-ai { margin: 0; padding: 7px 10px 8px; border-bottom: 1px solid var(--ux-border); border-left: 3px solid #8b95a3; background: #1a2028; font-size: 10.5px; }
+.ux-conflict-ai.is-high { border-left-color: #5fb878; }
+.ux-conflict-ai.is-medium { border-left-color: #d6aa48; }
+.ux-conflict-ai.is-low, .ux-conflict-ai.is-error { border-left-color: #e06c75; }
+.ux-conflict-ai > header { display: flex; align-items: center; gap: 8px; }
+.ux-conflict-ai > header em { padding: 1px 7px; border-radius: 9px; background: rgba(139, 149, 163, .18); font-style: normal; font-size: 9.5px; text-transform: capitalize; }
+.ux-conflict-ai.is-high > header em { background: rgba(95, 184, 120, .2); color: #9fe0b2; }
+.ux-conflict-ai.is-medium > header em { background: rgba(214, 170, 72, .2); color: #ecd08c; }
+.ux-conflict-ai.is-low > header em { background: rgba(224, 108, 117, .2); color: #f3b1b6; }
+.ux-conflict-ai > header small { color: var(--ux-text-3); }
+.ux-conflict-ai > header .ux-icon-button { margin-left: auto; }
+.ux-conflict-ai > p { margin: 5px 0; color: #c9d1dc; line-height: 1.45; }
+.ux-conflict-ai > pre { margin: 0 0 6px; max-height: 150px; overflow: auto; padding: 6px 8px; border: 1px solid var(--ux-border); border-radius: 4px; background: #12161b; font: 11px/1.5 var(--ux-mono); tab-size: 4; }
+.ux-conflict-ai > footer { display: flex; gap: 6px; }
+
+/* Line by line in the side panes: green plus adds the line to the result, red minus takes it out. */
+.ux-sbs-pane .ux-sbs-inner > div { position: relative; }
+.ux-sbs-pane .ux-sbs-inner > div > i { width: 34px; margin-left: 18px; }
+.ux-sbs-sign { position: absolute; left: 3px; top: 1px; width: 15px; height: 15px; border-radius: 3px; font: 700 13px/15px var(--ux-mono); text-align: center; cursor: pointer; user-select: none; }
+.ux-sbs-pane .is-add > .ux-sbs-sign { color: #5fd07f; background: rgba(95, 208, 127, .14); }
+.ux-sbs-pane .is-add > .ux-sbs-sign:hover { color: #0f1317; background: #5fd07f; }
+.ux-sbs-pane .is-remove > .ux-sbs-sign { color: #f0717b; background: rgba(240, 113, 123, .14); }
+.ux-sbs-pane .is-remove > .ux-sbs-sign:hover { color: #0f1317; background: #f0717b; }
+.ux-sbs-pane .is-remove { background: color-mix(in srgb, var(--side) 22%, transparent); box-shadow: inset 3px 0 0 var(--side); }

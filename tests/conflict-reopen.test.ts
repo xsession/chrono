@@ -10,7 +10,7 @@ import path from "node:path";
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "chrono-reopen-")));
 Object.assign(process.env, { HOME: temp, GIT_CONFIG_NOSYSTEM: "1", CHRONO_CONFIG_DIR: path.join(temp, "config"), GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@t" });
 delete process.env.GIT_CONFIG_COUNT;
-const { repositoryConflicts, resolveConflict, resolvedConflicts, reopenConflict, conflictHistory, conflictDetail } = await import("../server/src/conflictCenter.ts");
+const { repositoryConflicts, resolveConflict, resolvedConflicts, reopenConflict, conflictHistory, conflictDetail, parseSuggestion, suggestResolution } = await import("../server/src/conflictCenter.ts");
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
 const tryGit = (cwd: string, ...args: string[]) => { try { git(cwd, ...args); return true; } catch { return false; } };
@@ -97,6 +97,17 @@ await resolveConflict(rebase, { file: "a.txt", strategy: "merged", content: "one
 eq(await resolvedConflicts(rebase), ["a.txt"], "a file resolved by hand is listed");
 await reopenConflict(rebase, "a.txt");
 ok(/^<<<<<<< /m.test(read(rebase, "a.txt")), "and can be reopened during a rebase as well");
+
+// --- reading the AI assistant's suggestion ---
+eq(parseSuggestion("CONFIDENCE: high\nEXPLANATION: Yours adds an offset, theirs a factor.\nBoth are kept.\nRESOLUTION:\n```ts\n  return (10 + offset) * factor;\n```\n"),
+  { resolution: "  return (10 + offset) * factor;\n", explanation: "Yours adds an offset, theirs a factor. Both are kept.", confidence: "high" }, "a full answer: lines with their indentation, explanation on one line, confidence");
+eq(parseSuggestion("Confidence: Medium\nExplanation: x\nResolution:\na\nb\n")?.resolution, "a\nb\n", "lines without a code fence are taken too");
+eq(parseSuggestion("EXPLANATION: x\nRESOLUTION:\n```\na\n```\nHope this helps!")?.confidence, "low", "no stated confidence counts as low, and chatter after the lines is dropped");
+eq(parseSuggestion("CONFIDENCE: certain\nRESOLUTION:\n```\na\n```")?.confidence, "low", "an unknown confidence counts as low");
+eq(parseSuggestion("CONFIDENCE: low\nEXPLANATION: both removed\nRESOLUTION:\n```\n```\n")?.resolution, "", "an empty resolution removes both sides' lines");
+eq(parseSuggestion("I think you should keep yours."), null, "an answer without a resolution is not used");
+eq(parseSuggestion("CONFIDENCE: high\nRESOLUTION:\n```\n<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n```"), null, "an answer that still has conflict markers is not used");
+await assert.rejects(() => suggestResolution(temp, "big.txt", { current: "x".repeat(20_000), incoming: "y".repeat(5_000) }), /too large for a suggestion/); checks += 1; console.log("  ok  a very large conflict is not sent to the assistant");
 
 fs.rmSync(temp, { recursive: true, force: true });
 console.log(`conflict reopen: ${checks} checks passed`);
